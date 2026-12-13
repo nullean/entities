@@ -90,7 +90,7 @@ public class PatientRecordTests
 	}
 
 	[Test]
-	public void Aggregate_invalid_medication_surfaces_with_drug_name_prefix()
+	public void Aggregate_invalid_medication_surfaces_with_its_position()
 	{
 		var badMed = new Medication("", 0, DosageUnit.Mg, Frequency.Daily, DateOnly.FromDateTime(DateTime.UtcNow));
 		var record = HealthyOutpatient() with { ActiveMedications = [badMed] };
@@ -98,7 +98,8 @@ public class PatientRecordTests
 		var violations = PatientRecordConstraints.All.Validate(record);
 
 		violations.Should().NotBeEmpty();
-		violations.Should().AllSatisfy(v => v.Message.Should().StartWith("Medication '':"));
+		violations.Should().AllSatisfy(v => v.Member.Should().Be("ActiveMedications[0]"));
+		violations.Select(v => v.NestedConstraintId).Should().Contain("dose-positive");
 	}
 
 	[Test]

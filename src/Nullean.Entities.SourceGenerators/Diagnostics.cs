@@ -86,6 +86,25 @@ internal static class Diagnostics
 		isEnabledByDefault: true
 	);
 
+	public static readonly DiagnosticDescriptor DuplicateRuleId = new(
+		"NECG040",
+		"Two rules have one id",
+		"'{0}' has more than one rule with the id '{1}'; name one with .Configure(rule => rule.Named(\"...\"))",
+		Category,
+		DiagnosticSeverity.Error,
+		isEnabledByDefault: true
+	);
+
+	// A warning, not silence: the member looks validated and is not.
+	public static readonly DiagnosticDescriptor AmbiguousNestedSet = new(
+		"NECG041",
+		"Nested type has more than one rule set",
+		"'{0}.{1}' is not validated: {2} has more than one set ({3}). Name one with Nested(...), or mark the member [ConstraintIgnore].",
+		Category,
+		DiagnosticSeverity.Warning,
+		isEnabledByDefault: true
+	);
+
 	// A warning: the code compiles and runs, it just hands the rule a default value. Not an error, since a read that only wants the field's type or is guarded is legal.
 	public static readonly DiagnosticDescriptor ReadsLaterStaticField = new(
 		"NECG030",

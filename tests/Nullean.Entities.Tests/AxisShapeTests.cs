@@ -236,6 +236,7 @@ public class AxisShapeTests
 		["Matches"] = Axis.Invariant,
 		["Monotonic"] = Axis.Monotonicity,
 		["MonotonicPerKey"] = Axis.Monotonicity,
+		["Nested"] = Axis.Invariant,
 		["NoChains"] = Axis.Invariant,
 		["NoneOf"] = Axis.Invariant,
 		["NoPrefixes"] = Axis.Invariant,

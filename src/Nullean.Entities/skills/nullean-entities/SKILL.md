@@ -44,6 +44,20 @@ foreach (var v in SignUp.Constraints.Validate(signUp))
 	Console.WriteLine($"{v.ConstraintId} [{v.Member}]: {v.Message}");
 ```
 
+Or declare them as one chain; ids come from the rules (`items-unique-id`), and `Configure` changes the rule just before it.
+
+```csharp
+[Constraints<Board>]
+public static partial class BoardConstraints
+{
+	public static readonly ConstraintSet<Board> Rules = Constraints<Board>.Define
+		.Must(b => b.Items.Count < 100, "A board holds under 100 items.")
+		.Unique(b => b.Items, i => i.Id)
+			.Configure(rule => rule.AsSingleViolation("Item ids are unique."))
+		.Use(StrictItemRules.All);
+}
+```
+
 `Apply` never modifies the original.
 
 ```csharp
@@ -54,6 +68,8 @@ Order shipped = OrderConstraints.All.ApplyOrThrow(order, o => o with { Status = 
 
 ## Gotchas
 
+- A `[Constraints]` type runs its members' own sets, items and dictionary values included, so do not write rules that delegate to them. The violation's `ConstraintId` is the outer rule and `NestedConstraintId` the inner one.
+- `Nested(x => x.M, set)` overrides one member, `Use(set)` in a chain a whole type; `[ConstraintIgnore]` or `ValidateNested = false` opts out.
 - `Validate` runs point-in-time rules only. `Transitions`, `Monotonic` and `Conserves` need a previous value, so only `Apply`, `ApplyDetailed`, `ApplyOrThrow` or `Check(before, after)`.
 - A mutation that returns an equal value is a no-op: no rule runs and `Apply` is `Ok`. `ApplyDetailed` tells `Noop` from `Applied`.
 - Only `Severity.Error` violations fail `Apply`; warnings and hints come back as `Applied.Notices`.

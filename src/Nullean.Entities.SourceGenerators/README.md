@@ -87,7 +87,7 @@ error NECG001: 'ThingRules' has [Constraint] members but is not declared partial
 | `[Constraints(ValidatableObject = true)]` | `IValidatableObject`, so DataAnnotations validation (`Validator`, `AddValidation()`, MVC, Blazor, Options) runs the set's errors, minus the attribute rules it already checks. |
 | `[ConstraintIgnore]` | Leaves a member, property or method out. |
 
-Diagnostics: `NECG001` to `NECG007` are errors (not partial, not static, wrong type, a non-partial container, mixed kinds, inconsistent type argument, a member about another type), and so are `NECG011` (`ValidatableObject = true` on a type that already has an `IValidatableObject.Validate`) and `NECG012` (`ValidatableObject = true` on a set about another type). `NECG010` (an unsupported validation attribute) and `NECG020` (a method not used as an action) are Info. `NECG030` is a warning: a constraint's initializer reads a static field declared below it, which is still `default` while the rule is built (static fields initialise in declaration order); a read inside a lambda is fine, it happens when the lambda runs.
+Diagnostics: `NECG001` to `NECG007` are errors (not partial, not static, wrong type, a non-partial container, mixed kinds, inconsistent type argument, a member about another type), and so are `NECG011` (`ValidatableObject = true` on a type that already has an `IValidatableObject.Validate`) and `NECG012` (`ValidatableObject = true` on a set about another type). `NECG010` (an unsupported validation attribute) and `NECG020` (a method not used as an action) are Info. `NECG040` is an error: two rules of a class have one id. `NECG041` is a warning: a member's type has two sets, so neither runs until `Nested` or `Use` names one. `NECG030` is a warning: a constraint's initializer reads a static field declared below it, which is still `default` while the rule is built (static fields initialise in declaration order); a read inside a lambda is fine, it happens when the lambda runs.
 
 ## Pitfalls and limits
 
@@ -205,6 +205,8 @@ just that the generator emits the text you'd expect.
   the attribute (reading "any member of type `T` on any return type" would mistake a `Person` with a `Ticket` property for an operation on the ticket). `[ConstraintIgnore]` excludes a method.
   A method that looks like an operation but cannot be used is skipped with an **info** diagnostic (`NECG020`) saying why, so nothing is passed over in silence: it is asynchronous (`Task<T>`, an action is a synchronous function),
   it is a Try-method with an `out T`, or its wrapper has no readable `T` or several with no conventional name. A method that has nothing to do with `T` (returns `bool`, a `string`) is not reported.
+- **Member values are validated.** A public stored property whose type (or item type, or dictionary value type) has a set gets a `Nested` rule named after the property. `ValidateNested = false` turns this off for a class, `[ConstraintIgnore]` for a property.
+- **Chains.** A static `ConstraintSet<T>` that starts at `Constraints<T>.Define` is a source of rules, and its ids are emitted as `Ids` constants.
 - **Nested and generic types** are supported: every containing type must be `partial` (otherwise `NECG005`), and type parameters are carried into the generated declaration. C# does not allow a type parameter in an attribute's
   type argument, so a generic companion declares a `Constraint<Box<T>>` field instead of using `[Constraints<Box<T>>]`.
 

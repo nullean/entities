@@ -43,6 +43,7 @@ toc:
   - folder: guides
     children:
       - file: adopting.md
+      - file: declaring.md
       - file: counter-examples.md
       - file: services.md
       - file: systems.md

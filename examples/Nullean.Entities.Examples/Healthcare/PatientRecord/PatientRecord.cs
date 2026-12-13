@@ -10,7 +10,7 @@
 //   3. Cross-entity rules (prescribed medication ∩ known allergens = ∅).
 //
 // This layering is the key pattern for large aggregates: keep the per-entity rules close
-// to the entity, delegate from the aggregate, enrich the violation message with context.
+// to the entity; the aggregate runs them and reports where each one was broken.
 
 #pragma warning disable CA1724
 

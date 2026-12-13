@@ -96,6 +96,8 @@ public static partial class OrderConstraints
 }
 ```
 
+The same rules can be written as one chain, and a type also checks the values it holds: see [declaring rules](../guides/declaring.md).
+
 Read the comments. Each kind of rule is a different kind of question: one state, a move between states, a step, an order. You did not choose a test for any of them. The shape of the rule does that: see [the nine axes](../axes/index.md).
 
 ## 3. The test

@@ -13,6 +13,7 @@
 // No doc comments yet (checkpoint-A exploration code) — CS1591 is suppressed project-wide
 // in Directory.Build.props rather than per file.
 
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
@@ -32,6 +33,12 @@ public enum Severity
 public sealed record Violation(string Message, Severity Severity = Severity.Error)
 {
 	public string? ConstraintId { get; init; }
+
+	/// <summary>
+	/// For a violation of a member's own rule (<see cref="Constraints{T}.Nested{TItem}(Func{T, TItem}, ConstraintSet{TItem}, string)"/>): that rule's id, as a path
+	/// when it is nested further (<c>cards.titled</c>). <see cref="ConstraintId"/> is always the rule of the set that was validated.
+	/// </summary>
+	public string? NestedConstraintId { get; init; }
 
 	/// <summary>Whatever value triggered the violation — attach it for logging/debugging.</summary>
 	public object? Evidence { get; init; }
@@ -320,6 +327,37 @@ public partial class Constraint<T>
 	/// <summary>Prose for people and tooling: what the rule says, beyond its name. Optional.</summary>
 	public string? Description { get; private set; }
 
+	// Set on the rules the generator adds for members' own types: a Use of that type replaces their set. A Nested rule the author wrote keeps the set it names.
+	internal bool IsReplaceableByUse { get; private set; }
+
+	/// <summary>Lets a <c>Use</c> of the member's type replace the set this <c>Nested</c> rule runs. The generator sets it on the rules it adds.</summary>
+	[EditorBrowsable(EditorBrowsableState.Never)]
+	public Constraint<T> ReplaceableByUse()
+	{
+		IsReplaceableByUse = true;
+		return this;
+	}
+
+	// The same rule, run with these Use choices in force. A copy: the rule may be a static field that other sets hold too.
+	internal Constraint<T> Under(IReadOnlyList<SetUse> uses)
+	{
+		var copy = Copy();
+		var inner = copy._checkAt;
+		copy._checkAt = (previous, next, time) =>
+		{
+			var added = SetUses.Enter(uses);
+			try
+			{
+				return [.. inner(previous, next, time)];
+			}
+			finally
+			{
+				SetUses.Leave(added);
+			}
+		};
+		return copy;
+	}
+
 	/// <summary>
 	/// True for a rule the other rules rely on: "this member is there". When one is violated, the set reports only the violated prerequisites and skips the
 	/// rest, because those were written for a value that holds them (they read the member without checking it). Set with <see cref="AsPrerequisite"/>;
@@ -353,6 +391,35 @@ public partial class Constraint<T>
 		var inner = _checkAt;
 		_checkAt = (previous, next, time) => inner(previous, next, time).Select(v => v with { Severity = severity });
 		SeverityOverride = severity;
+		return this;
+	}
+
+	/// <summary>
+	/// Reports at most one violation however many things broke the rule: <c>Unique(...).AsSingleViolation("No two items share an id.")</c>. Its evidence is the
+	/// list of what each violation carried (<see cref="ConstraintReport{T}.Rejected{TEvidence}"/> still reads the items), its severity the most severe of them,
+	/// and its member the one they share. Without <paramref name="message"/> the messages are joined.
+	/// </summary>
+	public Constraint<T> AsSingleViolation(string? message = null)
+	{
+		var inner = _checkAt;
+		_checkAt = (previous, next, time) =>
+		{
+			var all = inner(previous, next, time).ToList();
+			if (all.Count == 0)
+			{
+				return all;
+			}
+			var first = all[0];
+			return [
+				first with
+				{
+					Message = message ?? string.Join(" ", all.Select(v => v.Message).Distinct()),
+					Severity = all.Min(v => v.Severity),
+					Member = all.TrueForAll(v => v.Member == first.Member) ? first.Member : null,
+					Evidence = new MergedEvidence([.. all.Select(v => v.Evidence)]),
+				},
+			];
+		};
 		return this;
 	}
 
@@ -1073,6 +1140,14 @@ public sealed class ConstraintsAttribute : Attribute
 	public bool ImplicitRequired { get; set; } = true;
 
 	/// <summary>
+	/// Whether the generator also runs the set of each member's own type on it (<see cref="Constraints{T}.Nested{TItem}(Func{T, TItem}, ConstraintSet{TItem}, string)"/>):
+	/// for a nested object, the items of a collection and the values of a dictionary. Default true. A type's set is its own when it carries <c>[Constraints]</c>
+	/// or exactly one <c>[Constraints]</c> companion in this compilation is about it. <c>[ConstraintIgnore]</c> on a member leaves it out, and a member named in a
+	/// <c>Nested</c> rule of this class gets that rule's set instead.
+	/// </summary>
+	public bool ValidateNested { get; set; } = true;
+
+	/// <summary>
 	/// Whether the generator also makes the type implement <see cref="System.ComponentModel.DataAnnotations.IValidatableObject"/>, so whatever runs DataAnnotations
 	/// validation (<c>Validator.TryValidateObject</c>, minimal API <c>AddValidation()</c>, MVC model binding, Blazor's <c>DataAnnotationsValidator</c>, Options
 	/// <c>ValidateDataAnnotations()</c>) also runs <c>Constraints.Validate</c>. It reports every error violation as a <c>ValidationResult</c> keyed by
@@ -1098,6 +1173,14 @@ public class ConstraintsAttribute<T> : Attribute
 	/// get-only auto property. Default true; a member with an explicit <c>[Required]</c> gets that attribute's rule instead, and <c>[ConstraintIgnore]</c> leaves a member out.
 	/// </summary>
 	public bool ImplicitRequired { get; set; } = true;
+
+	/// <summary>
+	/// Whether the generator also runs the set of each member's own type on it (<see cref="Constraints{T}.Nested{TItem}(Func{T, TItem}, ConstraintSet{TItem}, string)"/>):
+	/// for a nested object, the items of a collection and the values of a dictionary. Default true. A type's set is its own when it carries <c>[Constraints]</c>
+	/// or exactly one <c>[Constraints]</c> companion in this compilation is about it. <c>[ConstraintIgnore]</c> on a member leaves it out, and a member named in a
+	/// <c>Nested</c> rule of this class gets that rule's set instead.
+	/// </summary>
+	public bool ValidateNested { get; set; } = true;
 }
 
 /// <summary>
@@ -1164,7 +1247,17 @@ public sealed partial class ConstraintSet<T>
 {
 	private readonly IReadOnlyList<Constraint<T>> _constraints;
 
-	internal ConstraintSet(IReadOnlyList<Constraint<T>> constraints) => _constraints = constraints;
+	internal ConstraintSet(IReadOnlyList<Constraint<T>> constraints) : this(constraints, [])
+	{ }
+
+	// Use choices belong to the whole set, so every rule in it runs under them, whichever merged set they came from.
+	internal ConstraintSet(IReadOnlyList<Constraint<T>> constraints, IReadOnlyList<SetUse> uses)
+	{
+		Uses = uses;
+		_constraints = uses.Count == 0 ? constraints : [.. constraints.Select(c => c.Under(uses))];
+	}
+
+	internal IReadOnlyList<SetUse> Uses { get; }
 
 	/// <summary>
 	/// The constraints in this set, in declaration order. Lets other layers (e.g.
@@ -1357,7 +1450,8 @@ public static class ConstraintSet
 		]);
 
 	/// <summary>The constraints of several sets over one type as a single set, in order (annotations, hand-written rules, a composite's rules).</summary>
-	public static ConstraintSet<T> Merge<T>(params ConstraintSet<T>[] sets) => new([.. sets.SelectMany(s => s.AsConstraints())]);
+	public static ConstraintSet<T> Merge<T>(params ConstraintSet<T>[] sets) =>
+		new([.. sets.SelectMany(s => s.AsConstraints())], [.. sets.SelectMany(s => s.Uses)]);
 
 	/// <summary>
 	/// Names every constraint from its tuple (mirroring Nullean.Entities.Reactive's

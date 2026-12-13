@@ -4,14 +4,14 @@
 //             Validate a single child entity without needing the whole record.
 //
 //   Level 2 — collection: duplicates, completeness, cross-entity integrity inside the aggregate.
-//             Uses Check to iterate collections, then delegates to level-1 sets to avoid
-//             re-implementing the same rules at two levels.
+//             The level-1 rules need no code here: the generator runs each child type's own set
+//             on every item of the record's collections, and says where (ActiveMedications[0]).
 //
 //   Level 3 — cross-entity: the allergy/medication intersection check lives here because
 //             it needs both collections — it cannot live on either child type alone.
 //
 // All three levels are standard [Constraints] companion classes; nothing in the API is
-// special-cased for aggregates. The nesting is just method calls.
+// special-cased for aggregates.
 
 namespace Nullean.Entities.Examples.Healthcare.PatientRecord;
 
@@ -92,17 +92,6 @@ public static partial class VitalSignsConstraints
 [Constraints]
 public static partial class PatientRecordConstraints
 {
-	// Delegate to per-medication rules, tagging each violation with the drug name so the
-	// caller knows which prescription caused the problem without digging into the evidence.
-	public static readonly Constraint<PatientRecord> AllMedicationsValid = Constraints<PatientRecord>.Check(
-		record =>
-			[
-				.. record.ActiveMedications.SelectMany(
-					m => MedicationConstraints.All.Validate(m).Select(v => v with { Message = $"Medication '{m.DrugName}': {v.Message}" })
-				),
-			]
-	);
-
 	// Duplicate drug detection: the same drug prescribed twice at the same time is almost
 	// always a data-entry error, but can have serious clinical consequences.
 	public static readonly Constraint<PatientRecord> NoDuplicateActiveMedications = Constraints<PatientRecord>.Check(
@@ -133,26 +122,6 @@ public static partial class PatientRecordConstraints
 				}),
 		];
 	});
-
-	// Delegate to per-lab-result rules, tagging with the test name.
-	public static readonly Constraint<PatientRecord> AllLabResultsValid = Constraints<PatientRecord>.Check(
-		record =>
-			[
-				.. record.RecentLabResults.SelectMany(
-					l => LabResultConstraints.All.Validate(l).Select(v => v with { Message = $"Lab '{l.TestName}': {v.Message}" })
-				),
-			]
-	);
-
-	// Delegate to per-vital-signs rules, tagging with the recording timestamp.
-	public static readonly Constraint<PatientRecord> AllVitalSignsPlausible = Constraints<PatientRecord>.Check(
-		record =>
-			[
-				.. record.VitalHistory.SelectMany(
-					v => VitalSignsConstraints.All.Validate(v).Select(viol => viol with { Message = $"Vitals at {v.RecordedAt:u}: {viol.Message}" })
-				),
-			]
-	);
 
 	// Admitted patients must have vital signs recorded within the past 4 hours — a liveness
 	// requirement that is meaningless for outpatients (step-gated with When).
