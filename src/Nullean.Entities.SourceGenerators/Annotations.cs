@@ -217,7 +217,7 @@ internal static class Annotations
 
 	// A member the object keeps, not a view computed from others: a view holds the same objects as the member it is computed from, so looking into it too
 	// would report one hole twice (a catalog's Products, and its PublicReferenceProducts projection).
-	private static bool IsStored(IPropertySymbol property)
+	internal static bool IsStored(IPropertySymbol property)
 	{
 		var syntax = property.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<PropertyDeclarationSyntax>().FirstOrDefault();
 		if (syntax is null)

@@ -44,6 +44,13 @@ public sealed class Constraint<T, TEvidence> : Constraint<T>
 		return this;
 	}
 
+	/// <inheritdoc cref="Constraint{T}.AsSingleViolation"/>
+	public new Constraint<T, TEvidence> AsSingleViolation(string? message = null)
+	{
+		_ = base.AsSingleViolation(message);
+		return this;
+	}
+
 	/// <inheritdoc cref="Constraint{T}.Describe"/>
 	public new Constraint<T, TEvidence> Describe(string description)
 	{
@@ -85,7 +92,11 @@ public sealed class ConstraintReport<T>
 	/// and a violation whose evidence is not a <typeparamref name="TEvidence"/> is ignored.
 	/// </summary>
 	public IReadOnlySet<TEvidence> Rejected<TEvidence>(Constraint<T, TEvidence> rule) =>
-		Of(rule).Where(v => v.Severity == Severity.Error).Select(v => v.Evidence).OfType<TEvidence>().ToHashSet();
+		Of(rule)
+			.Where(v => v.Severity == Severity.Error)
+			.SelectMany(v => v.Evidence as MergedEvidence ?? (IEnumerable<object?>)[v.Evidence])
+			.OfType<TEvidence>()
+			.ToHashSet();
 
 	/// <summary><paramref name="items"/> without the ones <paramref name="rule"/> rejected, where the rule's evidence is the item itself. Order is kept; the items are not copied.</summary>
 	public IEnumerable<TItem> Keep<TItem>(IEnumerable<TItem> items, Constraint<T, TItem> rule) => Keep(items, rule, item => item);
@@ -108,4 +119,18 @@ public sealed partial class ConstraintSet<T>
 	/// A rule about a change (<see cref="ConstraintKind.Sequential"/>) is not run: there is no "before" here.
 	/// </summary>
 	public ConstraintReport<T> Report(T value, TimeProvider? time = null) => new(value, Validate(value, time));
+}
+
+// The evidence of a violation that stands for several (AsSingleViolation). Its own type, so a rule whose evidence is itself a list is not taken apart.
+internal sealed class MergedEvidence(object?[] items) : IReadOnlyList<object?>
+{
+	public int Count => items.Length;
+
+	public object? this[int index] => items[index];
+
+	public IEnumerator<object?> GetEnumerator() => ((IEnumerable<object?>)items).GetEnumerator();
+
+	System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => items.GetEnumerator();
+
+	public override string ToString() => string.Join(", ", items);
 }

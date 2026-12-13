@@ -157,6 +157,8 @@ The kind of rule decides the test: a state rule becomes an invariant test, `Idem
 
 | API | Use it when |
 |---|---|
+| `Constraints<T>.Define` … `.Configure(…)` | You declare all of a type's rules as one chain. |
+| `Nested(member, set)`, `Use(set)` | You choose the rules for the values a type holds. |
 | `[Constraints]`, `[Constraint]`, `[Constraints<T>]`, `[ConstraintIgnore]` | The generator builds the `ConstraintSet<T>` for you, so the list cannot drift from the fields. |
 | `ConstraintSet.From(...)`, `Merge`, `Pair`, `Map` | You build, join or lift sets by hand. |
 | `set.Validate(value)` | You check a value you have. |
@@ -444,6 +446,28 @@ public static partial class OrderConstraints
 
 A type using `[Constraints]` doesn't also need `[Constraint]` on its own members — if both appear,
 the explicit tag is simply redundant (already found by auto-discovery), never double-counted.
+
+### One chain for every rule
+
+`Constraints<T>.Define` declares a type's rules in one static `ConstraintSet<T>`, with ids worked out from the rules (`items-unique-id`, `version-never-decreases`). `Configure` changes the rule just before it.
+
+```csharp
+[Constraints<Board>]
+public static partial class BoardConstraints
+{
+	public static readonly ConstraintSet<Board> Rules = Constraints<Board>.Define
+		.Unique(b => b.Items, i => i.Id)
+			.Configure(rule => rule.AsSingleViolation("Item ids are unique."))
+		.Monotonic(b => b.Version, MonotonicDirection.NonDecreasing)
+		.Idempotent(b => b.ClearDone());
+}
+```
+
+### Values inside a value
+
+A `[Constraints]` type also runs the sets of the types it holds: a member, the items of a collection, the values of a dictionary. The violation's `Member` is the path (`Lines[1]`),
+`ConstraintId` is the outer rule (`lines`) and `NestedConstraintId` is the inner one. `Nested(x => x.Items, set)` names another set for one member, `Use(set)` in a chain does so for a type,
+and `[ConstraintIgnore]` or `ValidateNested = false` turns it off. See [declaring rules](https://entities.nullean.net/guides/declaring/) for what is not reached.
 
 ## Sequential constraints: `Transitions`
 

@@ -120,6 +120,12 @@ public static class ConstraintLaws
 					how = $"generated: {swap.Property} = {swap.Value}";
 				}
 			}
+			// A member's rules are the member type's to test: no change to one property of the whole value can be expected to break them.
+			if (how is null && constraint.Shape.Factory == nameof(Constraints<>.Nested))
+			{
+				results.Add(new LawResult(name, "runs the set of a member's type, which has its own laws"));
+				continue;
+			}
 			if (how is null)
 			{
 				if (requireCounterExamples)

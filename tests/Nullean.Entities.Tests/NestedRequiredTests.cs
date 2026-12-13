@@ -88,19 +88,20 @@ public class NestedRequiredTests
 	}
 
 	[Test]
-	public void ANestedTypeWithItsOwnSet_IsLeftToThatSet_SoAHoleIsNotReportedTwice()
+	public void ANestedTypeWithItsOwnSet_IsCheckedByThatSet_SoAHoleIsNotReportedTwice()
 	{
-		ParcelRules.All.AsConstraints().Select(c => c.Name).Should().BeEquivalentTo(["id-required", "sender-required"]);
+		// no sender-name-required of the parcel's own: the sender's set says it, and "sender" runs that set
+		ParcelRules.All.AsConstraints().Select(c => c.Name).Should().BeEquivalentTo(["id-required", "sender-required", "sender"]);
 		PartyRules.All.AsConstraints().Select(c => c.Name).Should().BeEquivalentTo(["name-required"]);
 	}
 
 	[Test]
-	public void AComputedView_AndThePositionalPartsOfAPair_AreNotLookedInto()
+	public void AComputedViewIsNotLookedInto_AndThePartsOfAPairRunTheirOwnSet()
 	{
 		// the view holds the same objects as Entries: one rule, not two
 		ShelfRules.All.AsConstraints().Select(c => c.Name).Should().BeEquivalentTo(["entries-required", "entries-label-required"]);
-		// a pair is made of parts that have their own rules
-		PairRules.All.AsConstraints().Should().BeEmpty();
+		// a pair is made of parts that have their own rules: no required rules of its own for them, their set is run on each
+		PairRules.All.AsConstraints().Select(c => c.Name).Should().Equal("left", "right");
 	}
 
 	[Test]

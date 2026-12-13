@@ -117,7 +117,13 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 		{
 			found.Add(new MemberInfo(type, type, "", true, type.Locations.FirstOrDefault() ?? Location.None, AnnotationOnly: true));
 		}
-		return [.. found.Select(m => m with { ImplicitRequired = implicitRequired, ValidatableObject = validatableObject })];
+		var validateNested = ValidateNestedOf(ctx);
+		// No rule of its own, but maybe a member whose type has a set: whether it does is only known once every set is, so Generate decides.
+		if (found.Count == 0 && validateNested && Nesting.MayHold(type))
+		{
+			found.Add(new MemberInfo(type, type, "", true, type.Locations.FirstOrDefault() ?? Location.None, AnnotationOnly: true) { OnlyIfNested = true });
+		}
+		return [.. found.Select(m => m with { ImplicitRequired = implicitRequired, ValidatableObject = validatableObject, ValidateNested = validateNested }),];
 	}
 
 	/// <summary>
@@ -132,7 +138,7 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 		}
 		var implicitRequired = ImplicitRequiredOf(ctx);
 		return [
-			.. AutoMembers(type, ctx.SemanticModel, _).Select(m => m with { ImplicitRequired = implicitRequired }),
+			.. AutoMembers(type, ctx.SemanticModel, _).Select(m => m with { ImplicitRequired = implicitRequired, ValidateNested = ValidateNestedOf(ctx) }),
 			new MemberInfo(
 				type,
 				about,
@@ -143,12 +149,17 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 				AnnotationType: about,
 				ImplicitRequired: implicitRequired
 			)
+			{ ValidateNested = ValidateNestedOf(ctx) }
 		];
 	}
 
 	// ImplicitRequired = false on [Constraints] / [Constraints<T>] turns off the <Property>Required rules for required and get-only members.
 	private static bool ImplicitRequiredOf(GeneratorAttributeSyntaxContext ctx) =>
 		!ctx.Attributes[0].NamedArguments.Any(n => n.Key == "ImplicitRequired" && n.Value.Value is false);
+
+	// ValidateNested = false turns off running the sets of members' own types.
+	private static bool ValidateNestedOf(GeneratorAttributeSyntaxContext ctx) =>
+		!ctx.Attributes[0].NamedArguments.Any(n => n.Key == "ValidateNested" && n.Value.Value is false);
 
 	// ValidatableObject = true on [Constraints] makes the type implement IValidatableObject over its own set.
 	private static bool ValidatableObjectOf(GeneratorAttributeSyntaxContext ctx) =>
@@ -169,11 +180,14 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 						_ => null!
 					})
 			)
-			.Where(t => TryClassify(t.MemberType, out var unusedKind, out var unusedTypeArgument))
+			.Select(t => (t.Member, t.MemberType, Chain: Chains.Read(t.Member, model, ct)))
+			.Where(t => t.Chain is not null || TryClassify(t.MemberType, out var unusedKind, out var unusedTypeArgument))
 			.Select(
 				t => new MemberInfo(type, t.MemberType, t.Member.Name, true, t.Member.Locations.FirstOrDefault() ?? Location.None)
 				{
-					LaterReads = LaterStaticReads(t.Member, type, model, ct)
+					LaterReads = LaterStaticReads(t.Member, type, model, ct),
+					Chain = t.Chain,
+					Uses = t.Chain is null ? [] : Chains.Uses(t.Member, model, ct)
 				}
 			);
 
@@ -253,7 +267,7 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 			{
 				types.Add(member.AnnotationType ?? member.ContainingType);
 			}
-			else if (member.IsStatic && TryClassify(member.MemberType, out _, out var typeArgument))
+			else if (member.IsStatic && Classify(member, out _, out var typeArgument))
 			{
 				types.Add(typeArgument);
 			}
@@ -267,6 +281,15 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 		// static type only implements IEqualityComparer<ISymbol>, and contravariance lets that
 		// satisfy IEqualityComparer<TKey> for any TKey : ISymbol — so without pinning TKey here,
 		// overload resolution infers TKey as ISymbol instead of INamedTypeSymbol.
+		var nesting = new Nesting(members.Where(m => !m.OnlyIfNested).Select(SetOf).OfType<Nesting.Set>());
+		// A type with nothing but nested members has a set only when one of them does, which can make another such type's member one with a set.
+		var pending = members.Where(m => m.OnlyIfNested).ToList();
+		while (pending.FirstOrDefault(m => nesting.For(m.ContainingType).Any()) is { } found)
+		{
+			nesting.Add(new Nesting.Set(found.ContainingType, found.ContainingType));
+			pending.Remove(found);
+		}
+		members = [.. members.Where(m => !pending.Contains(m))];
 		var ownRules = TypesWithOwnRules(members);
 		foreach (var group in members.GroupBy<MemberInfo, INamedTypeSymbol>(m => m.ContainingType, SymbolEqualityComparer.Default))
 		{
@@ -311,7 +334,7 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 					hadMemberError = true;
 					continue;
 				}
-				if (!TryClassify(member.MemberType, out var memberKind, out var memberTypeArgument))
+				if (!Classify(member, out var memberKind, out var memberTypeArgument))
 				{
 					spc.ReportDiagnostic(Diagnostic.Create(Diagnostics.UnsupportedMemberType, member.Location, member.MemberName));
 					hadMemberError = true;
@@ -391,12 +414,82 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 					validatableObject = true;
 				}
 			}
+			var used = groupMembers.SelectMany(m => m.Uses.IsDefault ? [] : m.Uses).Select(nesting.AboutOf).OfType<ITypeSymbol>().ToList();
+			var nested = kind == ConstraintKind.Sync && groupMembers.Any(m => m.ValidateNested) && typeArgument is INamedTypeSymbol parent
+				? nesting.For(parent, used).ToList()
+				: [];
 			var source = kind == ConstraintKind.Sync
-				? GenerateSync(containingType, typeArgument, orderedMembers, annotations, spc.ReportDiagnostic, validatableObject)
+				? GenerateSync(
+					containingType,
+					typeArgument,
+					orderedMembers,
+					annotations,
+					NestedRules(containingType, typeArgument, orderedMembers, annotations, nested, used, spc.ReportDiagnostic),
+					spc.ReportDiagnostic,
+					validatableObject
+				)
 				: GenerateReactive(containingType, typeArgument, orderedMembers);
 
 			spc.AddSource(HintName(containingType), SourceText.From(source, Encoding.UTF8));
 		}
+	}
+
+	// The set a member of a group adds to, or null when it adds to none that a parent can run.
+	private static Nesting.Set? SetOf(MemberInfo member)
+	{
+		if (member.AnnotationOnly)
+		{
+			return new Nesting.Set(member.AnnotationType ?? member.ContainingType, member.ContainingType);
+		}
+		return member.IsStatic && Classify(member, out var kind, out var about) && kind == ConstraintKind.Sync
+			? new Nesting.Set(about, member.ContainingType)
+			: null;
+	}
+
+	// The rules that run a member type's own set. A member the class names in a Nested rule of its own has that rule instead.
+	private static List<(string Name, string Expression)> NestedRules(
+		INamedTypeSymbol containingType,
+		ITypeSymbol typeArgument,
+		ImmutableArray<MemberInfo> members,
+		AnnotationResult? annotations,
+		IReadOnlyList<Nesting.Member> nested,
+		IReadOnlyCollection<ITypeSymbol> used,
+		Action<Diagnostic> report
+	)
+	{
+		var rules = new List<(string Name, string Expression)>();
+		if (nested.Count == 0)
+		{
+			return rules;
+		}
+		var named = Nesting.NamedByAuthor(containingType);
+		var taken = new HashSet<string>(members.Select(m => m.MemberName).Concat((annotations?.Entries ?? []).Select(e => e.Name)));
+		var about = typeArgument.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+		foreach (var member in nested.Where(m => !named.Contains(m.Property.Name)))
+		{
+			var isUsed = used.Any(u => SymbolEqualityComparer.Default.Equals(u, member.Element));
+			if (member.Sets.Count > 1 && !isUsed)
+			{
+				report(
+					Diagnostic.Create(
+						Diagnostics.AmbiguousNestedSet,
+						containingType.Locations.FirstOrDefault() ?? Location.None,
+						typeArgument.Name,
+						member.Property.Name,
+						member.Element.Name,
+						string.Join(", ", member.Sets.Select(s => s.Owner.Name))
+					)
+				);
+				continue;
+			}
+			var name = taken.Add(member.Property.Name) ? member.Property.Name : member.Property.Name + "Nested";
+			// With no set, or two, of its own there is nothing to run until the Use replaces it.
+			var set = member.Sets.Count == 1
+				? member.Sets[0].Expression + "!"
+				: $"global::Nullean.Entities.ConstraintSet.From<{member.Element.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>()";
+			rules.Add((name, $"global::Nullean.Entities.Constraints<{about}>.Nested(x => x.{member.Property.Name}, () => {set}).ReplaceableByUse()"));
+		}
+		return rules;
 	}
 
 	// The types that contain this one, outermost first.
@@ -412,6 +505,18 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 
 	private static bool IsDeclaredPartial(INamedTypeSymbol type) =>
 		type.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<TypeDeclarationSyntax>().All(t => t.Modifiers.Any(SyntaxKind.PartialKeyword));
+
+	// A ConstraintSet<T> counts only when it is a chain (see Chains): a set built any other way is a set the author uses themselves, not a source of rules.
+	private static bool Classify(MemberInfo member, out ConstraintKind kind, out ITypeSymbol typeArgument)
+	{
+		if (member.Chain is null)
+		{
+			return TryClassify(member.MemberType, out kind, out typeArgument);
+		}
+		kind = ConstraintKind.Sync;
+		typeArgument = ((INamedTypeSymbol)member.MemberType).TypeArguments[0];
+		return true;
+	}
 
 	private static bool TryClassify(ITypeSymbol memberType, out ConstraintKind kind, out ITypeSymbol typeArgument)
 	{
@@ -445,6 +550,7 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 		ITypeSymbol typeArgument,
 		ImmutableArray<MemberInfo> members,
 		AnnotationResult? annotations,
+		List<(string Name, string Expression)> nestedRules,
 		Action<Diagnostic> report,
 		bool validatableObject = false
 	)
@@ -468,6 +574,11 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 			+ (validatableObject && !Lists(type, ValidatableObjectInterface) ? ", global::System.ComponentModel.DataAnnotations.IValidatableObject" : ""), null)
 			: (string.Empty, NestedTypeConstraints(type, "global::Nullean.Entities.IConstraintsFor", typeArgDisplay, propertyType, actions.Source is not null));
 
+		(string Name, string Expression)[] annotated = [.. (annotations?.Entries ?? []).Select(e => (e.Name, e.Expression)), .. nestedRules];
+		var chained = members.Any(m => m.Chain is not null);
+		var ids = chained ? IdsClass(type, members, annotated.Select(e => global::Nullean.Entities.ConstraintName.Of(e.Name)), report) : null;
+		var validate = validatableObject ? ValidateMethod(type, annotations) : null;
+
 		return Emit(
 			type,
 			baseList,
@@ -475,19 +586,82 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 			// Self-attach is read as `Order.Constraints.Apply(...)`; a companion spec class is
 			// `OrderConstraints.All` — "OrderConstraints.Constraints" would stutter.
 			selfAttach ? "Constraints" : "All",
-			// With no rule at all (every one opted out) the type argument cannot be inferred.
-			members.Length == 0 && (annotations?.Entries.Count ?? 0) == 0
-				? $"global::Nullean.Entities.ConstraintSet.From<{typeArgDisplay}>("
-				: "global::Nullean.Entities.ConstraintSet.From(",
-			[
-				.. members.Select(m => $"({Annotations.Quote(global::Nullean.Entities.ConstraintName.Of(m.MemberName))}, {m.MemberName})"),
-				.. (annotations?.Entries ?? []).Select(e => $"({Annotations.Quote(global::Nullean.Entities.ConstraintName.Of(e.Name))}, {e.Expression})"),
-			],
+			chained
+				? "global::Nullean.Entities.ConstraintSet.Merge("
+				// With no rule at all (every one opted out) the type argument cannot be inferred.
+				: members.Length == 0 && annotated.Length == 0
+					? $"global::Nullean.Entities.ConstraintSet.From<{typeArgDisplay}>("
+					: "global::Nullean.Entities.ConstraintSet.From(",
+			chained
+				? Segments(members, annotated)
+				: [.. members.Select(m => Entry(m.MemberName, m.MemberName)), .. annotated.Select(e => Entry(e.Name, e.Expression))],
 			nested,
 			actions.Source,
 			annotations?.Fields,
-			validatableObject ? ValidateMethod(type, annotations) : null
+			ids is null ? validate : validate is null ? ids : $"{validate}\n\n    {ids}"
 		);
+	}
+
+	private static string Entry(string name, string expression) => $"({Annotations.Quote(global::Nullean.Entities.ConstraintName.Of(name))}, {expression})";
+
+	// The sets to merge, in declaration order: each chain as it is, and each run of single rules as a set of its own.
+	private static List<string> Segments(ImmutableArray<MemberInfo> members, (string Name, string Expression)[] annotated)
+	{
+		var segments = new List<string>();
+		var run = new List<string>();
+
+		void Flush()
+		{
+			if (run.Count > 0)
+			{
+				segments.Add($"global::Nullean.Entities.ConstraintSet.From({string.Join(", ", run)})");
+				run.Clear();
+			}
+		}
+
+		foreach (var member in members)
+		{
+			if (member.Chain is null)
+			{
+				run.Add(Entry(member.MemberName, member.MemberName));
+				continue;
+			}
+			Flush();
+			segments.Add(member.MemberName);
+		}
+		run.AddRange(annotated.Select(e => Entry(e.Name, e.Expression)));
+		Flush();
+		return segments;
+	}
+
+	// A constant per chained rule whose id can be read from the syntax, so a filter or a test names a rule without repeating the string. Two rules with one id
+	// are reported here: a chain would throw when it is built, and a chain merged with a field of the same id would not be noticed at all.
+	private static string? IdsClass(INamedTypeSymbol type, ImmutableArray<MemberInfo> members, IEnumerable<string> annotatedIds, Action<Diagnostic> report)
+	{
+		var taken = new HashSet<string>(members.Where(m => m.Chain is null).Select(m => global::Nullean.Entities.ConstraintName.Of(m.MemberName)));
+		taken.UnionWith(annotatedIds);
+		var names = new HashSet<string>();
+		var constants = new List<string>();
+		foreach (var rule in members.Where(m => m.Chain is not null).SelectMany(m => m.Chain!.Value))
+		{
+			if (rule.Id is not { } id)
+			{
+				continue;
+			}
+			if (!taken.Add(id))
+			{
+				report(Diagnostic.Create(Diagnostics.DuplicateRuleId, rule.Location, type.Name, id));
+				continue;
+			}
+			var name = Chains.Identifier(id);
+			if (name != "Ids" && names.Add(name))
+			{
+				constants.Add($"        public const string {name} = {Annotations.Quote(id)};");
+			}
+		}
+		return constants.Count == 0 || type.GetMembers("Ids").Length > 0
+			? null
+			: "/// <summary>The ids of the chained rules.</summary>\n    public static class Ids\n    {\n" + string.Join("\n", constants) + "\n    }";
 	}
 
 	private const string ValidatableObjectInterface = "System.ComponentModel.DataAnnotations.IValidatableObject";
@@ -874,6 +1048,16 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 	)
 	{
 		public ImmutableArray<LaterRead> LaterReads { get; init; }
+
+		public bool ValidateNested { get; init; }
+
+		/// <summary>A marker for a type with no rule of its own, which gets a set only when a member's type has one.</summary>
+		public bool OnlyIfNested { get; init; }
+
+		/// <summary>Set for a <c>ConstraintSet&lt;T&gt;</c> member declared as a rule chain.</summary>
+		public ImmutableArray<ChainedRule>? Chain { get; init; }
+
+		public ImmutableArray<UsedSet> Uses { get; init; } = [];
 	}
 
 	private sealed record LaterRead(string FieldName, Location Location);

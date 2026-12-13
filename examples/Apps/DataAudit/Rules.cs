@@ -49,7 +49,8 @@ public static partial class RowRules
 }
 
 /// <summary>Rules about the table as a whole: the ones a database enforces with an index or a foreign key.</summary>
-[Constraints]
+// ValidateNested = false: the rows are checked one by one as they stream past, so the table's rules must not check each of them again.
+[Constraints(ValidateNested = false)]
 public static partial class TableRules
 {
 	// UNIQUE (lower(email))
