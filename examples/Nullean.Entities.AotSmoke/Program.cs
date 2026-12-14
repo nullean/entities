@@ -138,6 +138,11 @@ using (var meterListener = new MeterListener())
 }
 Expect(rejections == 1, "diagnostics counts one rejection");
 
+// ASP.NET Core result mapping, with a source-generated JSON context that knows only the app's own type
+Expect(await HttpResults.Answers(() => HttpResults.Apply(30, 40), 200, "\"age\":40"), "an applied change answers its value");
+Expect(await HttpResults.Answers(() => HttpResults.Apply(30, 200), 200, "\"constraintId\":\"age\""), "an applied change answers its notices");
+Expect(await HttpResults.Answers(() => HttpResults.Apply(30, -1), 400, "an age is never negative"), "a rejected change answers a validation problem");
+
 if (failures.Count > 0)
 {
 	Console.Error.WriteLine("AOT smoke failed: " + string.Join("; ", failures));

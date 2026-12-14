@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Publishes the core, Reactive, FileSystem, DependencyInjection, Diagnostics, ComponentModel and SystemCommandLine packages NativeAOT and runs the result: `./build.sh aot`.
+  <!-- Publishes the core, Reactive, FileSystem, DependencyInjection, Diagnostics, ComponentModel, SystemCommandLine and AspNetCore packages NativeAOT and runs the result: `./build.sh aot`.
        Trim and AOT warnings are errors, so a reflection-based API creeping into either package fails here. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -9,6 +9,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../src/Nullean.Entities.AspNetCore/Nullean.Entities.AspNetCore.csproj" />
     <ProjectReference Include="../../src/Nullean.Entities/Nullean.Entities.csproj" />
     <ProjectReference Include="../../src/Nullean.Entities.Reactive/Nullean.Entities.Reactive.csproj" />
     <ProjectReference Include="../../src/Nullean.Entities.FileSystem/Nullean.Entities.FileSystem.csproj" />
@@ -16,7 +18,6 @@
     <ProjectReference Include="../../src/Nullean.Entities.Diagnostics/Nullean.Entities.Diagnostics.csproj" />
     <ProjectReference Include="../../src/Nullean.Entities.ComponentModel/Nullean.Entities.ComponentModel.csproj" />
     <ProjectReference Include="../../src/Nullean.Entities.SystemCommandLine/Nullean.Entities.SystemCommandLine.csproj" />
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <ProjectReference Include="../../src/Nullean.Entities.SourceGenerators/Nullean.Entities.SourceGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

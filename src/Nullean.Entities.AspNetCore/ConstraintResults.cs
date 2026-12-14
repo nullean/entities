@@ -16,13 +16,10 @@ public static class ConstraintResults
 	/// <summary>Applied and Noop answer 200 with the value; Failure answers 400. The warnings and hints an applied change raised ride along in the 200 body's <c>notices</c>.</summary>
 	public static IResult ToHttpResult<T>(this ApplyOutcome<T> outcome) => outcome switch
 	{
-		ApplyOutcome<T>.Applied { Notices.Count: > 0 } applied => TypedResults.Ok(new { value = applied.Value, notices = applied.Notices.Select(Notice) }),
+		ApplyOutcome<T>.Applied { Notices.Count: > 0 } applied => new NoticedResult<T>(applied.Value, applied.Notices),
 		ApplyOutcome<T>.Applied applied => TypedResults.Ok(applied.Value),
 		ApplyOutcome<T>.Noop noop => TypedResults.Ok(noop.Value),
 		ApplyOutcome<T>.Failure failure => TypedResults.ValidationProblem(ViolationErrors.ToDictionary(failure.Violations)),
 		_ => throw new InvalidOperationException(),
 	};
-
-	private static object Notice(Violation v) =>
-		new { member = v.Member, constraintId = v.ConstraintId, severity = v.Severity.ToString(), message = v.Message };
 }
