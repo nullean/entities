@@ -103,4 +103,42 @@ public class EndpointTests
 		(await client.PostAsJsonAsync("/result", valid)).StatusCode.Should().Be(HttpStatusCode.BadRequest);
 		(await client.PostAsJsonAsync("/outcome", valid)).StatusCode.Should().Be(HttpStatusCode.OK);
 	}
+
+	private static readonly ConstraintSet<SignUp> Noticing = Constraints<SignUp>
+		.Define
+		.Must(x => x.Age < 100, "that is <very> old, isn't it — déjà")
+		.Configure(rule => rule.Named("age").WithSeverity(Severity.Warning));
+
+	private static async Task<string> NoticesBody(Action<System.Text.Json.JsonSerializerOptions>? json = null)
+	{
+		var (app, client) = await Host(
+			a => a.MapPost("/outcome", (SignUp s) => Noticing.ApplyDetailed(s, x => x with { Age = 200 }).ToHttpResult()),
+			s => s.ConfigureHttpJsonOptions(o => json?.Invoke(o.SerializerOptions))
+		);
+		await using var _ = app;
+		var response = await client.PostAsJsonAsync("/outcome", new { email = "a@b.c", age = 30 });
+		response.StatusCode.Should().Be(HttpStatusCode.OK);
+		response.Content.Headers.ContentType!.ToString().Should().Be("application/json; charset=utf-8");
+		return await response.Content.ReadAsStringAsync();
+	}
+
+	[Test]
+	public async Task An_applied_change_with_notices_answers_the_value_and_the_notices() =>
+		(await NoticesBody()).Should().Be(
+			"""{"value":{"email":"a@b.c","age":200},"notices":[{"member":null,"constraintId":"age","severity":"Warning","message":"that is <very> old, isn't it — déjà"}]}"""
+		);
+
+	[Test]
+	public async Task The_notices_follow_the_apps_json_options()
+	{
+		var body = await NoticesBody(o =>
+		{
+			o.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseUpper;
+			o.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;
+		});
+
+		body.Should().Be(
+			"""{"VALUE":{"EMAIL":"a@b.c","AGE":200},"NOTICES":[{"CONSTRAINT_ID":"age","SEVERITY":"Warning","MESSAGE":"that is <very> old, isn't it — déjà"}]}"""
+		);
+	}
 }
