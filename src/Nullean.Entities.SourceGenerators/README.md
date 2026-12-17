@@ -50,7 +50,7 @@ total-never-negative: An order total is never negative.
 
 The generator emitted `OrderConstraints.All` (a `ConstraintSet<Order>`) from both fields. The id of each rule is the kebab-case of its member name (`TotalNeverNegative` becomes `total-never-negative`). A rule added later is in `All` on the next build.
 
-The second use is DataAnnotations. A type with `[Constraints]` gets one rule for each `[Required]`, `[Range]`, `[StringLength]`, `[MaxLength]`, `[MinLength]` and `[RegularExpression]`, with no opt-in:
+The second use is DataAnnotations. A type with `[Constraints]` gets one rule for each of `[Required]`, `[Range]`, `[StringLength]`, `[MaxLength]`, `[MinLength]`, `[Length]`, `[RegularExpression]`, `[EmailAddress]`, `[Url]`, `[Phone]`, `[Base64String]`, `[CreditCard]`, `[FileExtensions]`, `[AllowedValues]`, `[DeniedValues]`, `[Compare]` and `[EnumDataType]`, with no opt-in:
 
 ```csharp
 using System.ComponentModel.DataAnnotations;
@@ -87,7 +87,7 @@ error NECG001: 'ThingRules' has [Constraint] members but is not declared partial
 | `[Constraints(ValidatableObject = true)]` | `IValidatableObject`, so DataAnnotations validation (`Validator`, `AddValidation()`, MVC, Blazor, Options) runs the set's errors, minus the attribute rules it already checks. |
 | `[ConstraintIgnore]` | Leaves a member, property or method out. |
 
-Diagnostics: `NECG001` to `NECG007` are errors (not partial, not static, wrong type, a non-partial container, mixed kinds, inconsistent type argument, a member about another type), and so are `NECG011` (`ValidatableObject = true` on a type that already has an `IValidatableObject.Validate`) and `NECG012` (`ValidatableObject = true` on a set about another type). `NECG010` (an unsupported validation attribute) and `NECG020` (a method not used as an action) are Info. `NECG040` is an error: two rules of a class have one id. `NECG041` is a warning: a member's type has two sets, so neither runs until `Nested` or `Use` names one. `NECG030` is a warning: a constraint's initializer reads a static field declared below it, which is still `default` while the rule is built (static fields initialise in declaration order); a read inside a lambda is fine, it happens when the lambda runs.
+Diagnostics: `NECG001` to `NECG007` are errors (not partial, not static, wrong type, a non-partial container, mixed kinds, inconsistent type argument, a member about another type), and so are `NECG011` (`ValidatableObject = true` on a type that already has an `IValidatableObject.Validate`) and `NECG012` (`ValidatableObject = true` on a set about another type). `NECG020` (a method not used as an action) is Info. `NECG010` (a validation attribute that is not turned into a rule, so it is not checked) and `NECG013` (a message from a resource the generator cannot read) are warnings, so they show in `dotnet build`; `[ConstraintIgnore]` on the property acknowledges the first. `NECG040` is an error: two rules of a class have one id. `NECG041` is a warning: a member's type has two sets, so neither runs until `Nested` or `Use` names one. `NECG030` is a warning: a constraint's initializer reads a static field declared below it, which is still `default` while the rule is built (static fields initialise in declaration order); a read inside a lambda is fine, it happens when the lambda runs.
 
 ## Pitfalls and limits
 
@@ -96,7 +96,7 @@ Diagnostics: `NECG001` to `NECG007` are errors (not partial, not static, wrong t
 - Types must be `partial`, and so must every type that contains them. Nested and generic types are supported.
 - C# does not allow a type parameter in an attribute argument, so a generic companion declares a `Constraint<Box<T>>` field instead of using `[Constraints<Box<T>>]`.
 - Adding `required` or get-only members to a type under `[Constraints]` adds implicit `-required` rules to its generated set.
-- A validation attribute the generator does not know (`[Phone]`, a custom one) is reported as `NECG010`, not turned into a rule. A hand-written `IValidatableObject.Validate` is not read.
+- A validation attribute the generator does not know (a custom one) is reported as the warning `NECG010`, not turned into a rule; `[ConstraintIgnore]` on the property says it is on purpose. A hand-written `IValidatableObject.Validate` is not read.
 - With `ValidatableObject = true`, DataAnnotations validators call the generated `Validate` only once every attribute passes. `AddValidation()` cannot see a generated interface: on a type with no validation attribute, write `: IValidatableObject` on the declaration (the generator supplies the method).
 - Annotations cover one property at a time. Cross-field rules, collections and sequential rules are `Constraint<T>` members.
 
@@ -182,8 +182,8 @@ just that the generator emits the text you'd expect.
 
 ### Beyond constraint fields
 
-- **DataAnnotations** on the constrained type (`[Required]`, `[Range]`, `[StringLength]`, `[MaxLength]`, `[MinLength]`, `[RegularExpression]`) become generated constraints named kebab-case `<property>-<attribute>` (`name-required`, `age-range`), with no opt-in. Any other
-  validation attribute gets the Info diagnostic `NECG010`; `[ConstraintIgnore]` on a property leaves its annotations out.
+- **DataAnnotations** on the constrained type (`[Required]`, `[Range]`, `[StringLength]`, `[MaxLength]`, `[MinLength]`, `[Length]`, `[RegularExpression]`, `[EmailAddress]`, `[Url]`, `[Phone]`, `[Base64String]`, `[CreditCard]`, `[FileExtensions]`, `[AllowedValues]`, `[DeniedValues]`, `[Compare]` and `[EnumDataType]`) become generated constraints named kebab-case `<property>-<attribute>` (`name-required`, `age-range`), with no opt-in, and with the attribute's message (`{0}` the `[Display(Name)]`, `{1}`/`{2}` per attribute). Any other
+  validation attribute gets the warning `NECG010`; `[ConstraintIgnore]` on a property leaves its annotations out.
 - **Members that must be set** (a non-nullable reference property declared `required`, or a get-only auto property) also get a null-only `<property>-required` rule unless they carry an explicit `[Required]`
   (then that is the one rule) or `[ConstraintIgnore]`. Value types, `Nullable<T>` and `T?` references get none; positional record parameters are init properties, so none either. Opt out with
   `ImplicitRequired = false` on `[Constraints]` / `[Constraints<T>]`. This adds rules to the generated set of existing types that use `required` or get-only members.

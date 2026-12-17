@@ -14,8 +14,8 @@ Together, an annotated type gets its rules and the test data that probes them wi
 
 ## An annotated record is a constraint set
 
-A type with `[Constraints]` (or `[Constraint]` members) gets one generated constraint for each `[Required]`, `[Range]`, `[StringLength]`, `[MaxLength]`, `[MinLength]` and
-`[RegularExpression]` on its properties or primary-constructor parameters, with no opt-in and no declared constraint needed:
+A type with `[Constraints]` (or `[Constraint]` members) gets one generated constraint for each of `[Required]`, `[Range]`, `[StringLength]`, `[MaxLength]`, `[MinLength]`, `[Length]`, `[RegularExpression]`, `[EmailAddress]`, `[Url]`, `[Phone]`, `[Base64String]`, `[CreditCard]`, `[FileExtensions]`, `[AllowedValues]`, `[DeniedValues]`, `[Compare]` and `[EnumDataType]`
+on its properties or primary-constructor parameters, with no opt-in and no declared constraint needed:
 
 ```csharp
 using System.ComponentModel.DataAnnotations;
@@ -47,7 +47,36 @@ Each attribute means what DataAnnotations says it means:
 - An explicit `[Required]` also rejects an empty or blank string.
 - An empty string passes `[RegularExpression]`, and a pattern must match the **whole** string.
 - `[ConstraintIgnore]` on a property leaves its annotations out.
-- Any other validation attribute (`[Phone]`, a custom `ValidationAttribute`) is reported as the Info diagnostic `NECG010`, not skipped silently. Write those as a `Constraint<T>`. A hand-written `IValidatableObject.Validate` is not read either.
+- Any other validation attribute (a custom `ValidationAttribute`) is reported as the warning `NECG010`, not skipped silently, so it shows in `dotnet build` and in CI. Write it as a `Constraint<T>`, or mark the
+  property `[ConstraintIgnore]` to say that it is on purpose. A hand-written `IValidatableObject.Validate` is not read either.
+
+The attributes added to the six originals mean what the BCL attribute means, and a test holds each to the attribute over a corpus of values (`tests/Nullean.Entities.Tests/AnnotationAttributesTests.cs`):
+
+| Attribute | Passes |
+|---|---|
+| `[EmailAddress]` | One `@`, neither first nor last: `a@b.c`, not `not-an-email`, `a@` or `@b.c`. |
+| `[Url]` | Starts with `http://`, `https://` or `ftp://`: not `javascript:alert(1)`. |
+| `[Phone]` | Digits with spaces and `-.()`, an optional `+` and an optional extension. |
+| `[Base64String]`, `[CreditCard]`, `[FileExtensions]` | A Base64 encoding, a number that passes the Luhn check, a file name with one of the extensions (`png,jpg,jpeg,gif` unless given). |
+| `[Length(min, max)]` | A string's length or a collection's `Count`. The BCL attribute reads `Count` by reflection; the generated rule reads it where the type declares it. |
+| `[AllowedValues]`, `[DeniedValues]` | Equal to one of the values, as `object.Equals` sees it: an `int` is not a `long`, and `null` passes only when it is listed. |
+| `[Compare(nameof(Other))]` | Equal to the other property. Unlike the rest, `null` does not pass it. |
+| `[EnumDataType(typeof(E))]` | A string that names a member of `E`, a number it defines, or a value of `E`. |
+
+Declaring `[Length]` or `[Compare]` in a project that is `IsAotCompatible` raises the trim warning `IL2026` at the attribute, because the BCL marks their constructors `RequiresUnreferencedCode`. Nothing
+calls them: the generated rule reads the length and the other property as plain C#. Suppress `IL2026` on that type (`examples/Nullean.Entities.AotSmoke/Annotated.cs` does, and is published NativeAOT).
+
+### Messages
+
+The message is the attribute's, so a model that already has `ErrorMessage` text keeps it:
+
+- `{0}` is the **display name**: `[Display(Name = "Full name")]`, else the property name. The default messages use it too (`The Full name field is required.`).
+- `{1}` and `{2}` are what the attribute says, as in DataAnnotations: `[Range]` the minimum and maximum; `[StringLength]` the maximum and minimum; `[MinLength]`, `[MaxLength]` the length; `[Length]` the
+  minimum and maximum; `[RegularExpression]` the pattern; `[Compare]` the other property's display name; `[FileExtensions]` the extensions. `{{` and `}}` are braces. A placeholder with no value stays as written.
+- **A resource message** (`ErrorMessageResourceType` with `ErrorMessageResourceName`, or `[Display(ResourceType = ..., Name = ...)]`) is read from the static string property when the message is built, so it
+  follows the culture of the thread that validates, not the one the build ran with. The property has to be public, or internal in the assembly that holds the type (a resource designer's default).
+  When the generator cannot read it (no such property, only one of the two set, both `ErrorMessage` and a resource set) the warning `NECG013` says why and the attribute's default text is used.
+  Reading a plain static property needs no reflection (the AOT smoke publishes a resource-backed message NativeAOT and runs it). What the property does to find its text, such as a `ResourceManager` looking for a satellite assembly, is the resource class's business and is not covered by that smoke test.
 
 ### Members that must be set
 
@@ -62,7 +91,7 @@ Positional record parameters are init properties, not get-only, so they get no i
 
 ## Generated data respects them, and attacks them
 
-`GenAuto.Of<T>()` reads the same six attributes on the members it builds:
+`GenAuto.Of<T>()` reads the same attributes on the members it builds:
 
 | Mode | What an annotated member gets |
 |---|---|
@@ -72,6 +101,10 @@ Positional record parameters are init properties, not get-only, so they get no i
 
 The boundary is the smallest and largest valid value and the one just outside: `[Range(18, 120)]` gives 17, 18, 120 and 121; `[StringLength(10, MinimumLength = 3)]` gives strings of
 length 2, 3, 10 and 11. That is where an off-by-one lives, in the rule or in the code beside it.
+
+For the attributes that are not a number or a length, plausible data is a value the rule accepts (`user@example.com`, `https://example.com`, `555-0100`, a Base64 string, a Luhn-valid card number, a
+name with an allowed extension, one of the `[AllowedValues]`, a member of the enum), and the values just outside are the near misses: no `@`, a leading `@`, a `javascript:` URL, a one-character `[Length]`
+value, a denied value, a name that is not in the enum. A `[Compare]` member takes the other member's value, always in `Plausible` and most of the time otherwise.
 
 On a record, an attribute counts whether it is written on the parameter (`[Range(18, 120)] int Age`) or on the property (`[property: Range(18, 120)] int Age`).
 

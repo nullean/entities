@@ -57,18 +57,54 @@ public class ConstraintChain<T>
 		[CallerArgumentExpression(nameof(items))] string? itemsExpression = null
 	) => Append(nameof(Each), ConstraintName.FromMessage(message), () => Constraints<T>.Each(items, predicate, _ => message, itemsExpression: itemsExpression));
 
-	/// <summary>No two items share a key. The id is <c>&lt;items&gt;-unique-&lt;key&gt;</c>.</summary>
+	/// <summary>
+	/// True of every item, one violation per item that is not, with a message built from the failing item and, optionally, the line it came from
+	/// (<see cref="Constraints{T}.Each{TItem}(Func{T, IEnumerable{TItem}}, Func{TItem, bool}, Func{TItem, string}, Func{TItem, SourceLocation}, string)"/>).
+	/// The id is <c>&lt;items&gt;-each</c>: a message built at run time has no text to name the rule from.
+	/// </summary>
+	public ConfigurableConstraintChain<T> Each<TItem>(
+		Func<T, IEnumerable<TItem>> items,
+		Func<TItem, bool> predicate,
+		Func<TItem, string> message,
+		Func<TItem, SourceLocation?>? at = null,
+		[CallerArgumentExpression(nameof(items))] string? itemsExpression = null
+	) => Append(nameof(Each), ConstraintName.Each(itemsExpression), () => Constraints<T>.Each(items, predicate, message, at, itemsExpression));
+
+	/// <summary>
+	/// A rule that yields its own violations, of any severity and with any evidence (<see cref="Constraints{T}.Check"/>). Nothing in it says what to call the rule:
+	/// name it with <c>.Configure(rule =&gt; rule.Named("..."))</c>.
+	/// </summary>
+	public ConfigurableConstraintChain<T> Check(Func<T, IEnumerable<Violation>> check) => Append(nameof(Check), null, () => Constraints<T>.Check(check));
+
+	/// <summary>
+	/// <paramref name="check"/> runs on every item and returns its violations, of any severity (<see cref="Constraints{T}.EachCheck{TItem}"/>). The id is <c>&lt;items&gt;-each-check</c>.
+	/// </summary>
+	public ConfigurableConstraintChain<T> EachCheck<TItem>(
+		Func<T, IEnumerable<TItem>> items,
+		Func<T, TItem, IEnumerable<Violation>> check,
+		Func<TItem, SourceLocation?>? at = null,
+		[CallerArgumentExpression(nameof(items))] string? itemsExpression = null
+	) => Append(nameof(EachCheck), ConstraintName.EachCheck(itemsExpression), () => Constraints<T>.EachCheck(items, check, at, itemsExpression));
+
+	/// <summary>
+	/// No two items share a key. The id is <c>&lt;items&gt;-unique-&lt;key&gt;</c>. <paramref name="comparer"/> says when two keys are one, <paramref name="at"/> points a violation
+	/// at the duplicate's line, and <paramref name="describe"/> (the key and how many items have it) or <paramref name="describeGroup"/> (the key and the items) write the message per key.
+	/// </summary>
 	public ConfigurableConstraintChain<T> Unique<TItem, TKey>(
 		Func<T, IEnumerable<TItem>> items,
 		Func<TItem, TKey> key,
 		string? message = null,
+		IEqualityComparer<TKey>? comparer = null,
+		Func<TItem, SourceLocation?>? at = null,
+		Func<TKey, int, string>? describe = null,
+		Func<TKey, IReadOnlyList<TItem>, string>? describeGroup = null,
 		[CallerArgumentExpression(nameof(items))] string? itemsExpression = null,
 		[CallerArgumentExpression(nameof(key))] string? keyExpression = null
 	) =>
 		Append(
 			nameof(Unique),
 			ConstraintName.Unique(itemsExpression, keyExpression),
-			() => Constraints<T>.Unique(items, key, message: message, itemsExpression: itemsExpression)
+			() => Constraints<T>.Unique(items, key, comparer, message, at, describe, describeGroup, itemsExpression)
 		);
 
 	/// <summary>A value only moves one way. The id is <c>&lt;value&gt;-never-decreases</c> or <c>-never-increases</c>.</summary>
@@ -82,6 +118,26 @@ public class ConstraintChain<T>
 			nameof(Monotonic),
 			ConstraintName.Monotonic(selectorExpression, direction == MonotonicDirection.NonDecreasing),
 			() => Constraints<T>.Monotonic(selector, direction, message)
+		);
+
+	/// <summary>
+	/// The value of each item only moves one way across a change, items matched by key (<see cref="Constraints{T}.MonotonicPerKey{TItem, TKey, TValue}"/>). Items that are new or gone are not
+	/// compared. The id is <c>&lt;items&gt;-&lt;value&gt;-never-decreases</c> or <c>-never-increases</c>.
+	/// </summary>
+	public ConfigurableConstraintChain<T> MonotonicPerKey<TItem, TKey, TValue>(
+		Func<T, IEnumerable<TItem>> items,
+		Func<TItem, TKey> key,
+		Func<TItem, TValue> value,
+		MonotonicDirection direction,
+		string? message = null,
+		Func<TKey, TValue, TValue, string>? describe = null,
+		[CallerArgumentExpression(nameof(items))] string? itemsExpression = null,
+		[CallerArgumentExpression(nameof(value))] string? valueExpression = null
+	) where TKey : notnull =>
+		Append(
+			nameof(MonotonicPerKey),
+			ConstraintName.MonotonicPerKey(itemsExpression, valueExpression, direction == MonotonicDirection.NonDecreasing),
+			() => Constraints<T>.MonotonicPerKey(items, key, value, direction, message, describe, itemsExpression)
 		);
 
 	/// <summary>Doing it twice is doing it once. The id is <c>&lt;action&gt;-idempotent</c>.</summary>

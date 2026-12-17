@@ -82,7 +82,7 @@ must-have-lines: An order must have at least one line. | legal-status-transition
 
 Both rules reported, because every rule runs. Every caller that goes through `OrderConstraints.All.Apply` gets the same answer: the rule cannot drift between `Confirm`, `ConfirmAsync` and a bulk job.
 
-The same attributes you already put on a model count as rules. The generator reads `[Required]`, `[Range]`, `[StringLength]`, `[MaxLength]`, `[MinLength]` and `[RegularExpression]` with no opt-in:
+The same attributes you already put on a model count as rules. The generator reads `[Required]`, `[Range]`, `[StringLength]`, `[MaxLength]`, `[MinLength]`, `[Length]`, `[RegularExpression]`, `[EmailAddress]`, `[Url]`, `[Phone]`, `[Base64String]`, `[CreditCard]`, `[FileExtensions]`, `[AllowedValues]`, `[DeniedValues]`, `[Compare]` and `[EnumDataType]` with no opt-in:
 
 ```csharp
 using System.ComponentModel.DataAnnotations;
@@ -183,7 +183,7 @@ The kind of rule decides the test: a state rule becomes an invariant test, `Idem
 - `[Constraints]` and `[Constraint]` need a `partial` type (and `partial` containing types) and `static` members. A mistake is a build error (`NECG001` and its siblings) that generates nothing for that type, not a warning.
 - Check values in a factory (`Validated`), not in a constructor: `with` copies and deserialisers bypass constructors, and a constructor that reads a static rule set depends on static initialisation order.
 - Constraints are synchronous. A rule that needs a service call is a mutation that makes the call plus a constraint on its result.
-- A validation attribute the generator does not know (`[Phone]`, a custom one) gets the Info diagnostic `NECG010`. Write that rule as a `Constraint<T>`.
+- A validation attribute the generator does not know (a custom one) gets the warning `NECG010`. Write that rule as a `Constraint<T>`, or mark the property `[ConstraintIgnore]` to say it is on purpose.
 - `StateMachine<TState>` finds union and record cases by reflection and is marked `[RequiresUnreferencedCode]`. The rest of this package, including generated constraints, is trim and AOT clean.
 - `Nullean.Entities.CsCheck` builds generated data by reflection: use it in tests, not in a published app.
 - `Eventually` and `Required()` temporal rules are decided only when the run finishes, so they are for a bounded run.
@@ -449,7 +449,7 @@ the explicit tag is simply redundant (already found by auto-discovery), never do
 
 ### One chain for every rule
 
-`Constraints<T>.Define` declares a type's rules in one static `ConstraintSet<T>`, with ids worked out from the rules (`items-unique-id`, `version-never-decreases`). `Configure` changes the rule just before it.
+`Constraints<T>.Define` declares a type's rules in one static `ConstraintSet<T>`, with ids worked out from the rules (`items-unique-id`, `version-never-decreases`). `Configure` changes the rule just before it. Every rule shape has a chain method, so nothing needs `.Add(...)` (which stays for a rule from any other factory): `Each` (a message built from the item, with a location), `EachCheck`, `Check`, `MonotonicPerKey` and `Unique` with a comparer, a location and per-key messages.
 
 ```csharp
 [Constraints<Board>]
@@ -748,8 +748,8 @@ tree, so `Unique` and `References` run across all levels), and `ConstraintSet.Pa
 
 ## DataAnnotations are constraints too
 
-A type with `[Constraints]` (or `[Constraint]` members) gets one generated constraint for each `[Required]`, `[Range]`, `[StringLength]`, `[MaxLength]`, `[MinLength]` and
-`[RegularExpression]` on its properties or primary-constructor parameters, with no opt-in and no declared constraint needed. The model you already annotate becomes a set you can
+A type with `[Constraints]` (or `[Constraint]` members) gets one generated constraint for each of `[Required]`, `[Range]`, `[StringLength]`, `[MaxLength]`, `[MinLength]`, `[Length]`, `[RegularExpression]`, `[EmailAddress]`, `[Url]`, `[Phone]`, `[Base64String]`, `[CreditCard]`, `[FileExtensions]`, `[AllowedValues]`, `[DeniedValues]`, `[Compare]` and `[EnumDataType]`
+on its properties or primary-constructor parameters, with no opt-in and no declared constraint needed. The model you already annotate becomes a set you can
 `Apply`, `Probe` and `Laws`:
 
 ```csharp
@@ -765,7 +765,7 @@ annotations on `Order`, plus any `Constraint<Order>` field you add. A plain `[Co
 Names are the kebab-case of `<Property><Attribute>` (`name-required`, `age-range`, `reference-pattern`); if that collides with a constraint you declared, yours keeps the name and the annotation's gets an `Annotation` suffix.
 Each attribute means what DataAnnotations says it means: null passes everything except `[Required]`, an empty string passes `[RegularExpression]`, and a pattern must match the whole string.
 The generated code is plain C# with no `Validator` call and no reflection, so it is trim and AOT safe. `[ConstraintIgnore]` on a property leaves its annotations out. Any other validation
-attribute (`[Phone]`, a custom one) is reported as an Info diagnostic, `NECG010`, not skipped silently; write those as a `Constraint<T>`. Cross-field rules, collections and
+attribute (a custom one) is reported as the warning `NECG010`, not skipped silently; write those as a `Constraint<T>`, or mark the property `[ConstraintIgnore]`. `ErrorMessage` keeps its `{0}` (the `[Display(Name)]`), `{1}` and `{2}`. Cross-field rules, collections and
 sequential rules still need constraints: annotations cover one property at a time. The generator in `Nullean.Entities.CsCheck` reads the same attributes and draws each rule's boundary: see [DataAnnotations](https://entities.nullean.net/integration/data-annotations/).
 
 ### Members that must be set are required too

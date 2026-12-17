@@ -1152,6 +1152,7 @@ internal sealed class ObjectPlan
 			AutoMode.Adversarial => 60,
 			_ => 20
 		};
+		KeepComparesEqual(args, options, pcg);
 		if (options.Relational && percent > 0)
 		{
 			foreach (var (low, high) in _relations)
@@ -1163,6 +1164,49 @@ internal sealed class ObjectPlan
 			}
 		}
 		return args;
+	}
+
+	private (int Member, int Other)[]? _compares;
+
+	// [Compare(nameof(Other))] says two members hold one value, which no generator that draws a member at a time can know. The member takes the other's value, always in plausible
+	// data and most of the time otherwise; the rest of the time it keeps the value it was drawn with, which is the way the rule is broken.
+	private void KeepComparesEqual(object?[] args, AutoOptions options, PCG pcg)
+	{
+		_compares ??= FindCompares();
+		var keep = options.Mode switch
+		{
+			AutoMode.Plausible => 100u,
+			AutoMode.Adversarial => 40u,
+			_ => 80u,
+		};
+		foreach (var (member, other) in _compares)
+		{
+			if (keep >= 100 || pcg.Next(100) < keep)
+			{
+				args[member] = args[other];
+			}
+		}
+	}
+
+	private (int Member, int Other)[] FindCompares()
+	{
+		var found = new List<(int, int)>();
+		var constructorParameters = _ctor?.GetParameters() ?? [];
+		for (var i = 0; i < Names.Length; i++)
+		{
+			var attributes = (i < _ctorCount && i < constructorParameters.Length ? constructorParameters[i].GetCustomAttributes(true) : []).Concat(
+				_type.GetProperty(Names[i], BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase)?.GetCustomAttributes(true) ?? []
+			);
+			foreach (var compare in attributes.OfType<System.ComponentModel.DataAnnotations.CompareAttribute>())
+			{
+				var other = Array.FindIndex(Names, n => n.Equals(compare.OtherProperty, StringComparison.OrdinalIgnoreCase));
+				if (other >= 0 && other != i && BaseType(Types[other]) == BaseType(Types[i]))
+				{
+					found.Add((i, other));
+				}
+			}
+		}
+		return [.. found];
 	}
 
 	private static void Relate(object?[] args, int low, int high, uint kind)
