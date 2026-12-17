@@ -44,6 +44,20 @@ internal static partial class BoardConstraints
 	);
 }
 
+// The rules that have no chain method of their own in the first place: per-item messages, a rule that yields violations, and the per-key and keyed shapes.
+[Constraints<Board>]
+internal static partial class BoardPerItemConstraints
+{
+	public static readonly ConstraintSet<Board> Rules = Constraints<Board>
+		.Define
+		.Each(b => b.Items, i => i.Title.Length > 0, i => $"item {i.Id} has no title", i => new SourceLocation("board.yml", i.Id))
+		.EachCheck(b => b.Items, (_, i) => i.Done ? [Violation.Warning($"item {i.Id} is done")] : [])
+		.Check(b => b.Version < 0 ? [Violation.Error("negative version")] : [])
+		.Configure(r => r.Named("version-is-valid"))
+		.MonotonicPerKey(b => b.Items, i => i.Title, i => i.Id, MonotonicDirection.NonDecreasing)
+		.Unique(b => b.Items, i => i.Title, comparer: StringComparer.OrdinalIgnoreCase, describe: (key, count) => $"{count} items are called '{key}'");
+}
+
 public class RuleChainTests
 {
 	private static readonly Board Good = new([new(1, "a", false), new(2, "b", true)], 1);
@@ -89,6 +103,85 @@ public class RuleChainTests
 			Constraints<Board>.Define.Each(b => b.Items, i => i.Title.Length > 0, "Titled."),
 			Constraints<Board>.Each(b => b.Items, i => i.Title.Length > 0, _ => "Titled.")
 		);
+
+	[Test]
+	public void Each_with_a_message_from_the_item_is_Each() =>
+		SameAs(
+			Constraints<Board>.Define.Each(b => b.Items, i => i.Title.Length > 0, i => $"item {i.Id} has no title", i => new SourceLocation("board.yml", i.Id)),
+			Constraints<Board>.Each(b => b.Items, i => i.Title.Length > 0, i => $"item {i.Id} has no title", i => new SourceLocation("board.yml", i.Id))
+		);
+
+	[Test]
+	public void Each_with_a_message_from_the_item_names_the_item_and_the_line()
+	{
+		var violation = BoardPerItemConstraints.Rules.Validate(Bad).Single(v => v.ConstraintId == "items-each");
+
+		violation.Message.Should().Be("item 1 has no title");
+		violation.Member.Should().Be("Items");
+		violation.Line.Should().Be(1);
+		violation.Evidence.Should().Be(Bad.Items[0]);
+	}
+
+	[Test]
+	public void Check_is_Check() =>
+		SameAs(
+			Constraints<Board>.Define.Check(b => b.Version < 1 ? [Violation.Error("small")] : []).Configure(r => r.Named("version-check")),
+			Constraints<Board>.Check(b => b.Version < 1 ? [Violation.Error("small")] : [])
+		);
+
+	[Test]
+	public void EachCheck_is_EachCheck() =>
+		SameAs(
+			Constraints<Board>.Define.EachCheck(b => b.Items, (_, i) => i.Done ? [Violation.Warning($"{i.Id} done")] : []),
+			Constraints<Board>.EachCheck(b => b.Items, (_, i) => i.Done ? [Violation.Warning($"{i.Id} done")] : [])
+		);
+
+	[Test]
+	public void MonotonicPerKey_is_MonotonicPerKey()
+	{
+		SameAs(
+			Constraints<Board>.Define.MonotonicPerKey(b => b.Items, i => i.Title, i => i.Id, MonotonicDirection.NonDecreasing),
+			Constraints<Board>.MonotonicPerKey(b => b.Items, i => i.Title, i => i.Id, MonotonicDirection.NonDecreasing)
+		);
+
+		var before = new Board([new(5, "a", false), new(1, "b", false)], 1);
+		var after = new Board([new(4, "a", false), new(9, "b", false), new(0, "new", false)], 1);
+		BoardPerItemConstraints
+			.Rules
+			.AsConstraints()
+			.Single(c => c.Name == "items-id-never-decreases")
+			.Check(before, after)
+			.Should()
+			.ContainSingle()
+			.Which
+			.Message
+			.Should()
+			.Contain("'a'");
+	}
+
+	[Test]
+	public void Unique_with_a_comparer_and_a_description_is_Unique()
+	{
+		var twice = new Board([new(1, "A", false), new(2, "a", false)], 1);
+
+		BoardPerItemConstraints.Rules.Validate(twice).Single(v => v.ConstraintId == "items-unique-title").Message.Should().Be("2 items are called 'A'");
+		SameAs(
+			Constraints<Board>.Define.Unique(b => b.Items, i => i.Id, "dup", at: i => new SourceLocation("f", i.Id)),
+			Constraints<Board>.Unique(b => b.Items, i => i.Id, null, "dup", i => new SourceLocation("f", i.Id))
+		);
+	}
+
+	[Test]
+	public void The_new_methods_get_ids_from_what_they_declare()
+	{
+		BoardPerItemConstraints
+			.Rules
+			.AsConstraints()
+			.Select(c => c.Name)
+			.Should()
+			.Equal("items-each", "items-each-check", "version-is-valid", "items-id-never-decreases", "items-unique-title");
+		BoardPerItemConstraints.All.AsConstraints().Select(c => c.Name).Should().Equal(BoardPerItemConstraints.Rules.AsConstraints().Select(c => c.Name));
+	}
 
 	[Test]
 	public void Unique_is_Unique() => SameAs(Constraints<Board>.Define.Unique(b => b.Items, i => i.Id), Constraints<Board>.Unique(b => b.Items, i => i.Id));

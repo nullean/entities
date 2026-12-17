@@ -18,6 +18,8 @@ internal static class GeneratorTestHost
 		.. ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
 			.Split(Path.PathSeparator)
 			.Where(path => path.EndsWith(".dll", StringComparison.Ordinal))
+			// the generator is not a reference of the code it generates for (it also holds a copy of the library's AnnotationMessage)
+			.Where(path => !Path.GetFileName(path).StartsWith("Nullean.Entities.SourceGenerators", StringComparison.Ordinal))
 			.Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)),
 	];
 

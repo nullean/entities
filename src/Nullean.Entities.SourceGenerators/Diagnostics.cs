@@ -115,13 +115,24 @@ internal static class Diagnostics
 		isEnabledByDefault: true
 	);
 
-	// Info, not a warning: a consumer that treats warnings as errors must not fail to build because a model carries [Phone] or a custom validation attribute.
+	// A warning, not Info: an Info diagnostic reaches an IDE but not `dotnet build` or CI, and a model that reads as validated and is not is the failure to avoid. A property that
+	// is on purpose not checked says so with [ConstraintIgnore].
 	public static readonly DiagnosticDescriptor UnsupportedAnnotation = new(
 		"NECG010",
 		"Validation attribute is not turned into a constraint",
-		"'{0}.{1}' has [{2}], which the generator does not turn into a constraint; write it as a Constraint<T> if the rule should be checked, or mark the property [ConstraintIgnore]",
+		"'{0}.{1}' has [{2}], which the generator does not turn into a constraint, so it is not checked; write it as a Constraint<T> if the rule should be checked, or mark the property [ConstraintIgnore] to say it is on purpose",
 		Category,
-		DiagnosticSeverity.Info,
+		DiagnosticSeverity.Warning,
+		isEnabledByDefault: true
+	);
+
+	// A warning: the rule is generated, with the attribute's default message instead of the one the author wrote.
+	public static readonly DiagnosticDescriptor UnreadableAnnotationMessage = new(
+		"NECG013",
+		"Validation attribute message cannot be read",
+		"'{0}.{1}' has [{2}] with a message the generator cannot read ({3}); the attribute's default message is used",
+		Category,
+		DiagnosticSeverity.Warning,
 		isEnabledByDefault: true
 	);
 

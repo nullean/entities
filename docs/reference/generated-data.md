@@ -91,7 +91,7 @@ Know the limits:
   factory (`DocsetPath.From(string)`, `OrderId.Create(Guid)`) goes through it, redrawing when its guard refuses a value. A strongly-typed id that wraps a `Guid`, `string`, `int`
   or `long` takes part in keys and foreign keys like the primitive does.
 - **Unions and `[Union]` types** (C# `union Shape(Circle, Square)`, or the polyfill of it) get every case, not the one a "most parameters" rule would pick.
-- **DataAnnotations** are respected: `[Range]`, `[StringLength]`, `[MaxLength]`, `[MinLength]`, `[Required]` and `[RegularExpression]` hold in `Plausible` data; `Mixed` and
+- **DataAnnotations** are respected: `[Required]`, `[Range]`, `[StringLength]`, `[MaxLength]`, `[MinLength]`, `[Length]`, `[RegularExpression]`, `[EmailAddress]`, `[Url]`, `[Phone]`, `[Base64String]`, `[CreditCard]`, `[FileExtensions]`, `[AllowedValues]`, `[DeniedValues]`, `[Compare]` and `[EnumDataType]` hold in `Plausible` data; `Mixed` and
   `Adversarial` draw each rule's **boundary** (the smallest and largest valid value, and the one just outside) as an edge. The same attributes become constraints: see [DataAnnotations](../integration/data-annotations.md).
 - **At the nesting limit** a non-nullable object is its smallest valid value (collections empty, nested objects built from their own smallest parts), not `null`; only a type that
   contains itself non-nullably ends in `null`. Elements of a `List<string?>` are sometimes `null`; elements of a `List<string>` never are.

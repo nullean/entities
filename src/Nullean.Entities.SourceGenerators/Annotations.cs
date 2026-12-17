@@ -1,16 +1,20 @@
 // Nullean.Entities.SourceGenerators — DataAnnotations as constraints.
 //
 // Every public property of T (and every primary-constructor parameter of a record or class that has one) carrying [Required], [Range], [StringLength],
-// [MaxLength], [MinLength] or [RegularExpression] becomes one Constraint<T> in the generated set, named <Property><Attribute> (NameRequired,
-// AgeRange, ...) and reporting the property as Violation.Member. The code is plain C# with no reflection and no System.ComponentModel.DataAnnotations
-// call at runtime, so it is trim and AOT safe.
+// [MaxLength], [MinLength], [Length], [RegularExpression], [EmailAddress], [Url], [Phone], [Base64String], [CreditCard], [FileExtensions], [AllowedValues],
+// [DeniedValues], [Compare] or [EnumDataType] becomes one Constraint<T> in the generated set, named <Property><Attribute> (NameRequired, AgeRange, ...) and
+// reporting the property as Violation.Member. The code is plain C# with no reflection and no System.ComponentModel.DataAnnotations call at runtime, so it
+// is trim and AOT safe. The message is the attribute's: ErrorMessage with {0} the display name ([Display(Name = ...)] or the property name) and {1}, {2} what
+// the attribute says, or the default text of the attribute. A message from a resource (ErrorMessageResourceType and ErrorMessageResourceName, or a
+// [Display(ResourceType = ...)] name) is read from its static string property when the message is built, so it follows the culture of the thread that
+// validates; one the generator cannot read is reported as NECG013 and the default text is used.
 //
 // The meaning of each attribute is the one DataAnnotations gives it, including its leniency: a null passes every attribute except [Required] (null
 // is the business of [Required] alone), an empty string passes [RegularExpression], and [RegularExpression] must match the whole string.
 // A member that must be set also gets a null-only rule <Property>Required unless it has an explicit [Required]: a non-nullable reference property declared `required`,
 // or a get-only auto property (only a constructor can set it). Value types, Nullable<T> and `T?` references get none; opt out with ImplicitRequired = false.
-// [ConstraintIgnore] on a property leaves its annotations out. Any other ValidationAttribute is reported as an Info diagnostic (NECG010) rather
-// than skipped silently; Info does not fail a build that treats warnings as errors.
+// [ConstraintIgnore] on a property leaves its annotations out. Any other ValidationAttribute is reported as a warning (NECG010) rather than skipped
+// silently: a model that reads as validated and is not is the failure to avoid, and [ConstraintIgnore] on the property is the way to say it is on purpose.
 
 using System.Globalization;
 using System.Text;
@@ -25,10 +29,14 @@ internal sealed record AnnotationEntry(string Name, string Expression, bool From
 
 internal sealed record UnsupportedAnnotation(string Property, string Attribute, Location Location);
 
+// A message the generator could not read from a resource, so the attribute's default text is used instead.
+internal sealed record AnnotationProblem(string Property, string Attribute, string Reason, Location Location);
+
 internal sealed record AnnotationResult(
 	System.Collections.Generic.List<AnnotationEntry> Entries,
 	System.Collections.Generic.List<string> Fields,
-	System.Collections.Generic.List<UnsupportedAnnotation> Unsupported
+	System.Collections.Generic.List<UnsupportedAnnotation> Unsupported,
+	System.Collections.Generic.List<AnnotationProblem> Problems
 );
 
 internal static class Annotations
@@ -41,10 +49,12 @@ internal static class Annotations
 		string typeArgDisplay,
 		System.Collections.Generic.ICollection<string> takenNames,
 		bool implicitRequired = true,
-		System.Collections.Generic.HashSet<ISymbol>? ownRules = null
+		System.Collections.Generic.HashSet<ISymbol>? ownRules = null,
+		INamedTypeSymbol? generatedInto = null
 	)
 	{
-		var result = new AnnotationResult([], [], []);
+		var result = new AnnotationResult([], [], [], []);
+		var from = generatedInto?.ContainingAssembly ?? type.ContainingAssembly;
 		var names = new System.Collections.Generic.HashSet<string>(takenNames);
 		var parameters = PrimaryConstructorParameters(type);
 
@@ -64,6 +74,7 @@ internal static class Annotations
 				continue;
 			}
 			var hasExplicitRequired = attributes.Any(a => a.AttributeClass?.ToDisplayString() == Ns + "RequiredAttribute");
+			var context = new Context(property, attributes, from, type, result.Problems);
 			// Only this rule is a prerequisite: for a required or get-only member a null is a hole in the object, which the other rules were not written
 			// to read. An explicit [Required] also rejects an empty string, which they can read, so it does not stop them.
 			if (implicitRequired && !hasExplicitRequired && MustBeSet(property))
@@ -71,7 +82,7 @@ internal static class Annotations
 				result.Entries.Add(
 					new AnnotationEntry(
 						Unique(names, property.Name + "Required"),
-						$"global::Nullean.Entities.Constraints<{typeArgDisplay}>.Always(x => x.{property.Name}, v => v is not null, {Quote($"The {property.Name} field is required.")}).AsPrerequisite()"
+						$"global::Nullean.Entities.Constraints<{typeArgDisplay}>.Always(x => x.{property.Name}, v => v is not null, {context.Message(null, "The {0} field is required.")}).AsPrerequisite()"
 					)
 				);
 			}
@@ -85,12 +96,23 @@ internal static class Annotations
 				var full = cls.ToDisplayString();
 				var entry = full switch
 				{
-					Ns + "RequiredAttribute" => Required(property, attribute),
-					Ns + "RangeAttribute" => Range(property, attribute),
-					Ns + "StringLengthAttribute" => StringLength(property, attribute),
-					Ns + "MaxLengthAttribute" => Length(property, attribute, max: true),
-					Ns + "MinLengthAttribute" => Length(property, attribute, max: false),
-					Ns + "RegularExpressionAttribute" => Pattern(property, attribute, result.Fields),
+					Ns + "RequiredAttribute" => Required(context, attribute),
+					Ns + "RangeAttribute" => Range(context, attribute),
+					Ns + "StringLengthAttribute" => StringLength(context, attribute),
+					Ns + "MaxLengthAttribute" => MaxMin(context, attribute, max: true),
+					Ns + "MinLengthAttribute" => MaxMin(context, attribute, max: false),
+					Ns + "LengthAttribute" => Length(context, attribute),
+					Ns + "RegularExpressionAttribute" => Pattern(context, attribute, result.Fields),
+					Ns + "EmailAddressAttribute" => Text(context, attribute, "EmailAddress", "IsEmail", "The {0} field is not a valid e-mail address."),
+					Ns + "UrlAttribute" => Text(context, attribute, "Url", "IsUrl", "The {0} field is not a valid fully-qualified http, https, or ftp URL."),
+					Ns + "PhoneAttribute" => Text(context, attribute, "Phone", "IsPhone", "The {0} field is not a valid phone number."),
+					Ns + "Base64StringAttribute" => Text(context, attribute, "Base64String", "IsBase64", "The {0} field is not a valid Base64 encoding."),
+					Ns + "CreditCardAttribute" => Text(context, attribute, "CreditCard", "IsCreditCard", "The {0} field is not a valid credit card number."),
+					Ns + "FileExtensionsAttribute" => FileExtensions(context, attribute, result.Fields),
+					"System.ComponentModel.DataAnnotations.AllowedValuesAttribute" => Values(context, attribute, allowed: true, result.Fields),
+					"System.ComponentModel.DataAnnotations.DeniedValuesAttribute" => Values(context, attribute, allowed: false, result.Fields),
+					Ns + "CompareAttribute" => Compare(context, attribute),
+					Ns + "EnumDataTypeAttribute" => EnumDataType(context, attribute),
 					_ => null,
 				};
 				if (entry is { } built)
@@ -99,7 +121,7 @@ internal static class Annotations
 					result.Entries.Add(
 						new AnnotationEntry(
 							name,
-							$"global::Nullean.Entities.Constraints<{typeArgDisplay}>.Always(x => x.{property.Name}, {built.Predicate}, {Quote(built.Message)})",
+							$"global::Nullean.Entities.Constraints<{typeArgDisplay}>.Always({built.Select}, {built.Predicate}, {built.Message}{(built.Member is null ? "" : ", member: " + Quote(built.Member))})",
 							FromAttribute: true
 						)
 					);
@@ -313,7 +335,8 @@ internal static class Annotations
 			accessors[0].ExpressionBody is null;
 	}
 
-	private sealed record Built(string Suffix, string Predicate, string Message);
+	// Select is the lambda that picks the value (the property, or the whole object for a rule about two members); Message is the argument text that gives the message.
+	private sealed record Built(string Suffix, string Predicate, string Message, string Select, string? Member = null);
 
 	// The constructor whose parameters are the properties: a record's or class's primary constructor, or (from metadata) the one with the most parameters that all match.
 	private static System.Collections.Generic.Dictionary<string, IParameterSymbol> PrimaryConstructorParameters(INamedTypeSymbol type)
@@ -363,39 +386,200 @@ internal static class Annotations
 	private static string? Named(AttributeData a, string name) =>
 		a.NamedArguments.Where(n => n.Key == name).Select(n => n.Value.Value as string).FirstOrDefault();
 
+	private static ITypeSymbol? NamedType(AttributeData a, string name) =>
+		a.NamedArguments.Where(n => n.Key == name).Select(n => n.Value.Value as ITypeSymbol).FirstOrDefault();
+
 	private static bool NamedBool(AttributeData a, string name) => a.NamedArguments.Any(n => n.Key == name && n.Value.Value is true);
 
-	private static string Message(AttributeData a, string property, string fallback)
+	// What a property's annotations are read against: its name as the user sees it, where a resource-backed message or name is read from, and where a problem is reported.
+	private sealed class Context
 	{
-		var custom = Named(a, "ErrorMessage");
-		return custom is null ? fallback : custom.Replace("{0}", property);
+		private readonly IPropertySymbol _property;
+		private readonly IAssemblySymbol _from;
+		private readonly System.Collections.Generic.List<AnnotationProblem> _problems;
+
+		public Context(
+			IPropertySymbol property,
+			System.Collections.Generic.List<AttributeData> attributes,
+			IAssemblySymbol from,
+			INamedTypeSymbol owner,
+			System.Collections.Generic.List<AnnotationProblem> problems
+		)
+		{
+			_property = property;
+			_from = from;
+			_problems = problems;
+			Owner = owner;
+			var display = attributes.FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == Ns + "DisplayAttribute");
+			DisplayText = property.Name;
+			if (display is null)
+			{
+				return;
+			}
+			if (NamedType(display, "ResourceType") is { } resource)
+			{
+				string? problem = null;
+				var key = Named(display, "Name");
+				if (key is null)
+				{
+					Problem(display, "Name", "[Display] names a ResourceType but no Name");
+				}
+				else if (ResourceProperty(resource, key, from, out problem) is { } expression)
+				{
+					DisplayExpression = expression;
+					DisplayText = key;
+				}
+				else
+				{
+					Problem(display, "Name", problem!);
+				}
+			}
+			else if (Named(display, "Name") is { } name)
+			{
+				DisplayText = name;
+			}
+		}
+
+		public IPropertySymbol Property => _property;
+
+		public INamedTypeSymbol Owner { get; }
+
+		public string DisplayText { get; }
+
+		// the C# that reads the display name when a message is built, when it comes from a resource
+		public string? DisplayExpression { get; }
+
+		public void Problem(AttributeData attribute, string what, string reason) =>
+			_problems.Add(
+				new AnnotationProblem(
+					_property.Name,
+					attribute.AttributeClass?.Name ?? "",
+					$"{what}: {reason}",
+					_property.Locations.FirstOrDefault() ?? Location.None
+				)
+			);
+
+		/// <summary>
+		/// The argument text that gives a rule its message: a string literal when everything in it is known now, otherwise a <c>describe</c> that formats the message when the rule
+		/// is violated. <paramref name="template"/> is the attribute's default text; the attribute's own ErrorMessage replaces it, and so do its resource properties.
+		/// <c>{0}</c> is the display name and <c>{1}</c>, <c>{2}</c> are <paramref name="args"/>.
+		/// </summary>
+		public string Message(AttributeData? attribute, string template, params string[] args)
+		{
+			string? templateExpression = null;
+			if (attribute is not null)
+			{
+				var custom = Named(attribute, "ErrorMessage");
+				var resourceType = NamedType(attribute, "ErrorMessageResourceType");
+				var resourceName = Named(attribute, "ErrorMessageResourceName");
+				if (resourceType is not null || resourceName is not null)
+				{
+					if (resourceType is null || resourceName is null)
+					{
+						Problem(attribute, "ErrorMessageResourceType and ErrorMessageResourceName", "both must be set");
+					}
+					else if (custom is not null)
+					{
+						Problem(
+							attribute,
+							"ErrorMessage",
+							"is set together with ErrorMessageResourceType, which DataAnnotations rejects; ErrorMessage is used"
+						);
+					}
+					else if (ResourceProperty(resourceType, resourceName, _from, out var problem) is { } expression)
+					{
+						templateExpression = expression;
+					}
+					else
+					{
+						Problem(attribute, "ErrorMessageResourceName", problem!);
+					}
+				}
+				if (templateExpression is null && custom is not null)
+				{
+					template = custom;
+				}
+			}
+			if (templateExpression is null && DisplayExpression is null)
+			{
+				return Quote(AnnotationMessage.Format(CultureInfo.InvariantCulture, template, [DisplayText, .. args]));
+			}
+			var formatArgs = string.Join(", ", new[] { DisplayExpression ?? Quote(DisplayText) }.Concat(args.Select(Quote)));
+			return $"describe: _ => global::Nullean.Entities.AnnotationMessage.Format({templateExpression ?? Quote(template)}, {formatArgs})";
+		}
 	}
+
+	// "global::Sample.Resources.Required" when the generated code can read that static string property, otherwise null and the reason.
+	private static string? ResourceProperty(ITypeSymbol type, string name, IAssemblySymbol from, out string? problem)
+	{
+		problem = null;
+		if (type is not INamedTypeSymbol named)
+		{
+			problem = $"'{type.ToDisplayString()}' is not a type the generated code can read";
+			return null;
+		}
+		for (var t = named; t is not null; t = t.ContainingType)
+		{
+			if (!Accessible(t.DeclaredAccessibility, t.ContainingAssembly, from))
+			{
+				problem = $"'{named.ToDisplayString()}' is not accessible from the code the generator writes";
+				return null;
+			}
+		}
+		var property = named
+			.GetMembers(name)
+			.OfType<IPropertySymbol>()
+			.FirstOrDefault(p => p.IsStatic && p.Type.SpecialType == SpecialType.System_String && p.GetMethod is not null);
+		if (property is null)
+		{
+			problem = $"'{named.ToDisplayString()}' has no static string property '{name}'";
+			return null;
+		}
+		if (!Accessible(property.GetMethod!.DeclaredAccessibility, named.ContainingAssembly, from))
+		{
+			problem = $"'{named.ToDisplayString()}.{name}' is not accessible from the code the generator writes";
+			return null;
+		}
+		return named.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + name;
+	}
+
+	private static bool Accessible(Accessibility accessibility, IAssemblySymbol? declaredIn, IAssemblySymbol from) =>
+		accessibility == Accessibility.Public ||
+			(accessibility is Accessibility.Internal or Accessibility.ProtectedOrInternal && SymbolEqualityComparer.Default.Equals(declaredIn, from));
+
+	private static string DisplayOf(IPropertySymbol property)
+	{
+		var display = property.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == Ns + "DisplayAttribute");
+		return display is not null && NamedType(display, "ResourceType") is null && Named(display, "Name") is { } name ? name : property.Name;
+	}
+
+	private static string Select(IPropertySymbol p) => "x => x." + p.Name;
 
 	// ── [Required]
 
-	private static Built? Required(IPropertySymbol p, AttributeData a)
+	private static Built? Required(Context c, AttributeData a)
 	{
-		var type = p.Type;
-		var message = Message(a, p.Name, $"The {p.Name} field is required.");
+		var type = c.Property.Type;
+		var message = c.Message(a, "The {0} field is required.");
 		if (type.SpecialType == SpecialType.System_String)
 		{
 			var allowEmpty = NamedBool(a, "AllowEmptyStrings");
-			return new Built("Required", allowEmpty ? "v => v is not null" : "v => !string.IsNullOrWhiteSpace(v)", message);
+			return new Built("Required", allowEmpty ? "v => v is not null" : "v => !string.IsNullOrWhiteSpace(v)", message, Select(c.Property));
 		}
 		if (type.IsValueType)
 		{
 			return type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T }
-				? new Built("Required", "v => v.HasValue", message)
+				? new Built("Required", "v => v.HasValue", message, Select(c.Property))
 				: null;
 		}
-		return new Built("Required", "v => v is not null", message);
+		return new Built("Required", "v => v is not null", message, Select(c.Property));
 	}
 
 	// ── [Range]
 
-	private static Built? Range(IPropertySymbol p, AttributeData a)
+	private static Built? Range(Context c, AttributeData a)
 	{
-		var (underlying, nullable) = Underlying(p.Type);
+		var (underlying, nullable) = Underlying(c.Property.Type);
 		var floating = underlying.SpecialType is SpecialType.System_Double or SpecialType.System_Single;
 		var integral =
 			underlying.SpecialType is SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Int16 or SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_UInt16 or SpecialType.System_UInt32 or SpecialType.System_UInt64 or SpecialType.System_Decimal;
@@ -428,7 +612,7 @@ internal static class Annotations
 		var predicate = nullable ? $"v => v is not {{ }} n || ({test})" : $"v => {test}";
 		var shownMin = Convert.ToString(a.ConstructorArguments[0].Value, CultureInfo.InvariantCulture);
 		var shownMax = Convert.ToString(a.ConstructorArguments[1].Value, CultureInfo.InvariantCulture);
-		return new Built("Range", predicate, Message(a, p.Name, $"The field {p.Name} must be between {shownMin} and {shownMax}."));
+		return new Built("Range", predicate, c.Message(a, "The field {0} must be between {1} and {2}.", shownMin, shownMax), Select(c.Property));
 	}
 
 	private static string Literal(object value, bool floating)
@@ -449,45 +633,103 @@ internal static class Annotations
 	private static (ITypeSymbol Type, bool Nullable) Underlying(ITypeSymbol type) =>
 		type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } named ? (named.TypeArguments[0], true) : (type, false);
 
-	// ── [StringLength], [MaxLength], [MinLength]
+	// ── [StringLength], [MaxLength], [MinLength], [Length]
 
-	private static Built? StringLength(IPropertySymbol p, AttributeData a)
+	private static Built? StringLength(Context c, AttributeData a)
 	{
-		if (p.Type.SpecialType != SpecialType.System_String || a.ConstructorArguments.Length != 1 || a.ConstructorArguments[0].Value is not int max)
+		if (c.Property.Type.SpecialType != SpecialType.System_String || a.ConstructorArguments.Length != 1 || a.ConstructorArguments[0].Value is not int max)
 		{
 			return null;
 		}
 		var min = a.NamedArguments.Where(n => n.Key == "MinimumLength").Select(n => n.Value.Value is int i ? i : 0).FirstOrDefault();
 		var test = min > 0 ? $"v.Length >= {min} && v.Length <= {max}" : $"v.Length <= {max}";
-		var fallback = min > 0
-			? $"The field {p.Name} must be a string with a minimum length of {min} and a maximum length of {max}."
-			: $"The field {p.Name} must be a string with a maximum length of {max}.";
-		return new Built("StringLength", $"v => v is null || ({test})", Message(a, p.Name, fallback));
+		var invariant = CultureInfo.InvariantCulture;
+		var template = min > 0
+			? "The field {0} must be a string with a minimum length of {2} and a maximum length of {1}."
+			: "The field {0} must be a string with a maximum length of {1}.";
+		return new Built(
+			"StringLength",
+			$"v => v is null || ({test})",
+			c.Message(a, template, max.ToString(invariant), min.ToString(invariant)),
+			Select(c.Property)
+		);
 	}
 
-	private static Built? Length(IPropertySymbol p, AttributeData a, bool max)
+	private static Built? MaxMin(Context c, AttributeData a, bool max)
 	{
-		if (p.Type.SpecialType != SpecialType.System_String || a.ConstructorArguments.Length != 1 || a.ConstructorArguments[0].Value is not int n || n < 0)
+		if (
+			c.Property.Type.SpecialType != SpecialType.System_String || a.ConstructorArguments.Length != 1 ||
+			a.ConstructorArguments[0].Value is not int n || n < 0
+		)
 		{
 			return null;
 		}
+		var shown = n.ToString(CultureInfo.InvariantCulture);
 		return max
 			? new Built(
 				"MaxLength",
 				$"v => v is null || v.Length <= {n}",
-				Message(a, p.Name, $"The field {p.Name} must be a string or array type with a maximum length of '{n}'.")
+				c.Message(a, "The field {0} must be a string or array type with a maximum length of '{1}'.", shown),
+				Select(c.Property)
 			)
 			: new Built(
 				"MinLength",
 				$"v => v is null || v.Length >= {n}",
-				Message(a, p.Name, $"The field {p.Name} must be a string or array type with a minimum length of '{n}'.")
+				c.Message(a, "The field {0} must be a string or array type with a minimum length of '{1}'.", shown),
+				Select(c.Property)
 			);
+	}
+
+	// [Length(min, max)] counts a string's characters or a collection's items. The BCL attribute reads a collection's Count by reflection, so this reads it where the type declares it.
+	private static Built? Length(Context c, AttributeData a)
+	{
+		if (
+			a.ConstructorArguments.Length != 2 || a.ConstructorArguments[0].Value is not int min || a.ConstructorArguments[1].Value is not int max || min <
+				0 || max < min
+		)
+		{
+			return null;
+		}
+		var type = c.Property.Type;
+		var count = type.SpecialType == SpecialType.System_String || type is IArrayTypeSymbol ? "Length" : CountMember(type);
+		if (count is null)
+		{
+			return null;
+		}
+		var invariant = CultureInfo.InvariantCulture;
+		return new Built(
+			"Length",
+			$"v => v is null || (v.{count} >= {min} && v.{count} <= {max})",
+			c.Message(
+				a,
+				"The field {0} must be a string or collection type with a minimum length of '{1}' and maximum length of '{2}'.",
+				min.ToString(invariant),
+				max.ToString(invariant)
+			),
+			Select(c.Property)
+		);
+	}
+
+	private static string? CountMember(ITypeSymbol type)
+	{
+		if (type.IsValueType)
+		{
+			return null;
+		}
+		var holders = new[] { type }.Concat(type.AllInterfaces);
+		return holders.Any(
+			h => h
+				.GetMembers("Count")
+				.OfType<IPropertySymbol>()
+				.Any(p => !p.IsStatic && p.Type.SpecialType == SpecialType.System_Int32 && p.DeclaredAccessibility == Accessibility.Public)
+		) ? "Count" : null;
 	}
 
 	// ── [RegularExpression]: the whole string must match, and an empty string passes (it is [Required]'s business)
 
-	private static Built? Pattern(IPropertySymbol p, AttributeData a, System.Collections.Generic.List<string> fields)
+	private static Built? Pattern(Context c, AttributeData a, System.Collections.Generic.List<string> fields)
 	{
+		var p = c.Property;
 		if (p.Type.SpecialType != SpecialType.System_String || a.ConstructorArguments.Length != 1 || a.ConstructorArguments[0].Value is not string pattern)
 		{
 			return null;
@@ -501,8 +743,171 @@ internal static class Annotations
 		return new Built(
 			"Pattern",
 			$"v => v is null || v.Length == 0 || {field}.Match(v) is {{ Success: true, Index: 0 }} m && m.Length == v.Length",
-			Message(a, p.Name, $"The field {p.Name} must match the regular expression '{pattern}'.")
+			c.Message(a, "The field {0} must match the regular expression '{1}'.", pattern),
+			Select(p)
 		);
+	}
+
+	// ── [EmailAddress], [Url], [Phone], [Base64String], [CreditCard]: a string, and a call to the check of the same name in Nullean.Entities.AnnotationChecks
+
+	private static Built? Text(Context c, AttributeData a, string suffix, string check, string template) =>
+		c.Property.Type.SpecialType != SpecialType.System_String
+			? null
+			: new Built(suffix, $"v => global::Nullean.Entities.AnnotationChecks.{check}(v)", c.Message(a, template), Select(c.Property));
+
+	// ── [FileExtensions]: the extensions are written with their dot and in lower case, the way the attribute reads them
+
+	private static Built? FileExtensions(Context c, AttributeData a, System.Collections.Generic.List<string> fields)
+	{
+		if (c.Property.Type.SpecialType != SpecialType.System_String)
+		{
+			return null;
+		}
+		var configured = Named(a, "Extensions") ?? "png,jpg,jpeg,gif";
+		var extensions = configured.Replace(" ", "").Replace(".", "").ToLowerInvariant().Split(',').Select(e => "." + e).ToArray();
+		var field = "__annotation_" + c.Property.Name + "_Extensions";
+		fields.Add($"private static readonly string[] {field} = [{string.Join(", ", extensions.Select(Quote))}];");
+		return new Built(
+			"FileExtensions",
+			$"v => global::Nullean.Entities.AnnotationChecks.HasExtension(v, {field})",
+			c.Message(a, "The {0} field only accepts files with the following extensions: {1}", string.Join(", ", extensions)),
+			Select(c.Property)
+		);
+	}
+
+	// ── [AllowedValues] and [DeniedValues]: the values are compared the way object.Equals compares them, so an int is not a long
+
+	private static Built? Values(Context c, AttributeData a, bool allowed, System.Collections.Generic.List<string> fields)
+	{
+		if (a.ConstructorArguments.Length != 1 || a.ConstructorArguments[0].Kind != TypedConstantKind.Array || a.ConstructorArguments[0].IsNull)
+		{
+			return null;
+		}
+		var literals = new System.Collections.Generic.List<string>();
+		foreach (var value in a.ConstructorArguments[0].Values)
+		{
+			if (ObjectLiteral(value) is not { } literal)
+			{
+				return null;
+			}
+			literals.Add(literal);
+		}
+		var kind = allowed ? "Allowed" : "Denied";
+		var field = "__annotation_" + c.Property.Name + "_" + kind;
+		fields.Add($"private static readonly object?[] {field} = [{string.Join(", ", literals)}];");
+		var test = $"global::Nullean.Entities.AnnotationChecks.IsAllowed((object?)v, {field})";
+		return new Built(
+			kind + "Values",
+			allowed ? $"v => {test}" : $"v => !{test}",
+			c.Message(
+				a,
+				allowed
+					? "The {0} field does not equal any of the values specified in AllowedValuesAttribute."
+					: "The {0} field equals one of the values specified in DeniedValuesAttribute."
+			),
+			Select(c.Property)
+		);
+	}
+
+	// A constant of an attribute argument as an expression of its own type, boxed: the type matters to object.Equals. Null when it cannot be written out.
+	private static string? ObjectLiteral(TypedConstant value)
+	{
+		if (value.IsNull)
+		{
+			return "null";
+		}
+		if (value.Kind == TypedConstantKind.Type)
+		{
+			return value.Value is ITypeSymbol t ? $"typeof({t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})" : null;
+		}
+		if (value.Kind == TypedConstantKind.Enum)
+		{
+			return value.Type is { } e && value.Value is { } n
+				? $"(object)unchecked(({e.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}){Convert.ToString(n, CultureInfo.InvariantCulture)})"
+				: null;
+		}
+		if (value.Kind != TypedConstantKind.Primitive || value.Value is null)
+		{
+			return null;
+		}
+		var invariant = CultureInfo.InvariantCulture;
+		return value.Value switch
+		{
+			string text => $"(object){Quote(text)}",
+			bool flag => flag ? "(object)true" : "(object)false",
+			char ch => $"(object)(char){(int)ch}",
+			int i => $"(object)(int){i.ToString(invariant)}",
+			long l => $"(object)(long){l.ToString(invariant)}L",
+			short sh => $"(object)(short){sh.ToString(invariant)}",
+			sbyte sb => $"(object)(sbyte){sb.ToString(invariant)}",
+			byte b => $"(object)(byte){b.ToString(invariant)}",
+			ushort us => $"(object)(ushort){us.ToString(invariant)}",
+			uint ui => $"(object)(uint){ui.ToString(invariant)}U",
+			ulong ul => $"(object)(ulong){ul.ToString(invariant)}UL",
+			double d when !double.IsNaN(d) && !double.IsInfinity(d) =>
+				$"(object)(double){d.ToString("R", invariant)}{(d.ToString("R", invariant).IndexOfAny(['.', 'E', 'e']) < 0 ? "d" : "")}",
+			float f when !float.IsNaN(f) && !float.IsInfinity(f) => $"(object)(float){f.ToString("R", invariant)}f",
+			_ => null,
+		};
+	}
+
+	// ── [Compare]: the other property, read where the type declares it (the BCL attribute reads it by reflection). Unlike the others, null does not pass: it must equal the other value.
+
+	private static Built? Compare(Context c, AttributeData a)
+	{
+		if (a.ConstructorArguments.Length != 1 || a.ConstructorArguments[0].Value is not string otherName)
+		{
+			return null;
+		}
+		IPropertySymbol? other = null;
+		for (var t = c.Owner; t is not null && other is null; t = t.BaseType)
+		{
+			other = t
+				.GetMembers(otherName)
+				.OfType<IPropertySymbol>()
+				.FirstOrDefault(p => !p.IsStatic && !p.IsIndexer && p.GetMethod is not null && p.DeclaredAccessibility == Accessibility.Public);
+		}
+		if (other is null)
+		{
+			return null;
+		}
+		return new Built(
+			"Compare",
+			$"x => global::System.Object.Equals((object?)x.{c.Property.Name}, (object?)x.{other.Name})",
+			c.Message(a, "'{0}' and '{1}' do not match.", DisplayOf(other)),
+			"x => x",
+			c.Property.Name
+		);
+	}
+
+	// ── [EnumDataType]: a string that names a member of the enum, a number the enum defines, or a value of the enum itself
+
+	private static Built? EnumDataType(Context c, AttributeData a)
+	{
+		if (a.ConstructorArguments.Length != 1 || a.ConstructorArguments[0].Value is not INamedTypeSymbol { TypeKind: TypeKind.Enum } enumType)
+		{
+			return null;
+		}
+		var e = enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+		var (underlying, nullable) = Underlying(c.Property.Type);
+		string? predicate = null;
+		if (underlying.SpecialType == SpecialType.System_String)
+		{
+			predicate = $"v => global::Nullean.Entities.AnnotationChecks.IsEnumValue<{e}>(v)";
+		}
+		else if (SymbolEqualityComparer.Default.Equals(underlying, enumType))
+		{
+			predicate = nullable ? "v => v is not { } n || global::System.Enum.IsDefined(n)" : "v => global::System.Enum.IsDefined(v)";
+		}
+		else if (
+			underlying.SpecialType is SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Int16 or SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_UInt16 or SpecialType.System_UInt32
+		)
+		{
+			predicate = nullable
+				? $"v => v is not {{ }} n || global::Nullean.Entities.AnnotationChecks.IsEnumValue<{e}>((long)n)"
+				: $"v => global::Nullean.Entities.AnnotationChecks.IsEnumValue<{e}>((long)v)";
+		}
+		return predicate is null ? null : new Built("EnumDataType", predicate, c.Message(a, "The field {0} is invalid."), Select(c.Property));
 	}
 
 	public static string Quote(string value)

@@ -1,7 +1,11 @@
-// Nullean.Entities.CsCheck — DataAnnotations the generator respects: [Range], [StringLength], [MaxLength], [MinLength], [Required], [RegularExpression].
+// Nullean.Entities.CsCheck — DataAnnotations the generator respects: [Range], [StringLength], [MaxLength], [MinLength], [Length], [Required], [RegularExpression],
+// [EmailAddress], [Url], [Phone], [Base64String], [CreditCard], [FileExtensions], [AllowedValues], [DeniedValues] and [EnumDataType]. [Compare] is about two
+// members, so it is kept by the object's plan (ObjectPlan.DrawArgs), not here.
 //
 // Plausible data satisfies them (a value the attributes forbid is coerced into range). Mixed and Adversarial draw the boundary of each rule as an
-// edge: the smallest and largest valid value, and the value just outside, which is where an off-by-one in the rule (or in the code beside it) lives.
+// edge: the smallest and largest valid value, and the value just outside, which is where an off-by-one in the rule (or in the code beside it) lives:
+// no @, a leading @, a javascript: URL, a one-character [Length] value. The checks are the ones the generated rules call (AnnotationChecks), so the
+// data and the rules cannot disagree about what a valid email is. A value on either side of a rule is only kept if the rule agrees it is on that side.
 
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
@@ -42,6 +46,46 @@ internal static class AutoAnnotations
 				MinLengthAttribute min when type == typeof(string) => Length(min.Length, int.MaxValue),
 				RequiredAttribute when type == typeof(string) => Required(),
 				RegularExpressionAttribute regex when type == typeof(string) => Pattern(regex.Pattern),
+				LengthAttribute length when type == typeof(string) => Length(length.MinimumLength, length.MaximumLength),
+				EmailAddressAttribute when type == typeof(string) =>
+					Checked(
+						v => AnnotationChecks.IsEmail((string)v),
+						_ => "user@example.com",
+						["a@b.c", "user@example.com", "first.last+tag@sub.example.org"],
+						["", "no-at-sign", "@leading.example", "trailing@", "a@@b.c", "plain text with spaces"]
+					),
+				UrlAttribute when type == typeof(string) =>
+					Checked(
+						v => AnnotationChecks.IsUrl((string)v),
+						_ => "https://example.com",
+						["http://a.b", "https://example.com/path?q=1", "ftp://files.example.com"],
+						["", "example.com", "javascript:alert(1)", "mailto:a@b.c", "http:/missing-slash", "//example.com"]
+					),
+				PhoneAttribute when type == typeof(string) =>
+					Checked(
+						v => AnnotationChecks.IsPhone((string)v),
+						_ => "555-0100",
+						["555-0100", "+1 (555) 010-0100", "020 7946 0958 ext. 12"],
+						["", "abc", "()", "555-01a0", "ext. 12"]
+					),
+				Base64StringAttribute when type == typeof(string) =>
+					Checked(
+						v => AnnotationChecks.IsBase64((string)v),
+						_ => "aGVsbG8=",
+						["", "YQ==", "aGVsbG8="],
+						["!!not base64!!", "Y", "aGVsbG8", "====", "a b!"]
+					),
+				CreditCardAttribute when type == typeof(string) =>
+					Checked(
+						v => AnnotationChecks.IsCreditCard((string)v),
+						_ => "4111111111111111",
+						["4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111"],
+						["4111111111111112", "abcd", "4111-1111-1111-111a", "1"]
+					),
+				FileExtensionsAttribute files when type == typeof(string) => FileExtensions(files.Extensions),
+				AllowedValuesAttribute allowed => Allowed(type, allowed.Values),
+				DeniedValuesAttribute denied => Denied(type, denied.Values),
+				EnumDataTypeAttribute enumData when enumData.EnumType.IsEnum => EnumValues(type, enumData.EnumType),
 				_ => null,
 			};
 			if (rule is not null)
@@ -117,6 +161,135 @@ internal static class AutoAnnotations
 			[.. new[] { min, max }.Where(n => n is >= 0 and <= 10_000).Distinct().Select(n => (object?)new string('a', n))],
 			[.. new[] { min - 1, max + 1 }.Where(n => n is >= 0 and <= 10_001).Select(n => (object?)new string('a', n))]
 		);
+
+	// A rule whose two sides are drawn from lists written by hand: a value is kept on a side only when the check agrees it belongs there.
+	private static AnnotationRule Checked(Func<object, bool> valid, Func<object, object> coerce, IEnumerable<object?> inside, IEnumerable<object?> outside) =>
+		new(valid, coerce, [.. inside.Where(v => v is not null && valid(v))], [.. outside.Where(v => v is not null && !valid(v))]);
+
+	private static AnnotationRule FileExtensions(string configured)
+	{
+		var extensions = configured.Replace(" ", "").Replace(".", "").ToLowerInvariant().Split(',').Select(e => "." + e).ToArray();
+		return Checked(
+			v => AnnotationChecks.HasExtension((string)v, extensions),
+			_ => "file" + extensions[0],
+			extensions.Take(3).Select(e => (object?)("name" + e)).Append(extensions[0].ToUpperInvariant() is var upper ? "NAME" + upper : null),
+			["", "noextension", "file.zzz", "file.", .. extensions.Select(e => (object?)("file" + e + "x"))]
+		);
+	}
+
+	// Values of the member's own type: object.Equals, which the rule uses, tells an int from a long.
+	private static IEnumerable<object?> OfType(Type type, IEnumerable<object?> values) =>
+		values.Where(v => v is null ? !type.IsValueType || Nullable.GetUnderlyingType(type) is not null : v.GetType() == type);
+
+	private static List<object?> Candidates(Type type)
+	{
+		if (type == typeof(string))
+		{
+			return ["not-listed", "", " ", "x"];
+		}
+		if (type == typeof(bool))
+		{
+			return [true, false];
+		}
+		if (type.IsEnum)
+		{
+			return [.. Enum.GetValues(type).Cast<object?>()];
+		}
+		var numbers = new List<object?>();
+		foreach (var n in new[] { 0, 1, -1, 2, 3, 7, 42, 99, 1000 })
+		{
+			try
+			{
+				numbers.Add(Convert.ChangeType(n, type, CultureInfo.InvariantCulture));
+			}
+			catch (Exception e) when (e is InvalidCastException or OverflowException or FormatException)
+			{
+				// not a number of this type
+			}
+		}
+		return numbers;
+	}
+
+	private static AnnotationRule Allowed(Type type, object?[] values)
+	{
+		var own = OfType(type, values).ToArray();
+		return Checked(
+			v => AnnotationChecks.IsAllowed(v, values),
+			v => own.Length > 0 ? own[(uint)v.GetHashCode() % (uint)own.Length] ?? v : v,
+			own,
+			Candidates(type)
+		);
+	}
+
+	private static AnnotationRule Denied(Type type, object?[] values)
+	{
+		var fine = Candidates(type).Where(c => c is not null && !AnnotationChecks.IsAllowed(c, values)).ToArray();
+		return Checked(
+			v => !AnnotationChecks.IsAllowed(v, values),
+			v => fine.Length > 0 ? fine[(uint)v.GetHashCode() % (uint)fine.Length] ?? v : v,
+			fine,
+			OfType(type, values)
+		);
+	}
+
+	// A string that names a member, a number the enum defines, or a value of the enum: one step outside is a name or number it does not have.
+	private static AnnotationRule? EnumValues(Type type, Type enumType)
+	{
+		var defined = Enum.GetValues(enumType).Cast<object>().ToArray();
+		if (defined.Length == 0)
+		{
+			return null;
+		}
+		var numbers = defined.Select(d => Convert.ToInt64(d, CultureInfo.InvariantCulture)).ToArray();
+		var missing = Enumerable.Range(0, 1000).Select(i => (long)i).FirstOrDefault(n => !numbers.Contains(n), long.MinValue);
+		if (type == typeof(string))
+		{
+			return Checked(
+				v => ((string)v).Length == 0 || (Enum.TryParse(enumType, (string)v, out var parsed) && Enum.IsDefined(enumType, parsed)),
+				_ => defined[0].ToString()!,
+				defined.Select(d => (object?)d.ToString()),
+				["NotAMember", " ", missing.ToString(CultureInfo.InvariantCulture), "red-ish"]
+			);
+		}
+		if (type == enumType)
+		{
+			return Checked(v => Enum.IsDefined(enumType, v), _ => defined[0], defined, missing == long.MinValue ? [] : [Undefined(enumType, missing)]);
+		}
+		if (!IsNumeric(type) || type == typeof(double) || type == typeof(float) || type == typeof(decimal))
+		{
+			return null;
+		}
+		return Checked(
+			v => Enum.IsDefined(enumType, Enum.ToObject(enumType, Convert.ToInt64(v, CultureInfo.InvariantCulture))),
+			_ => Convert.ChangeType(numbers[0], type, CultureInfo.InvariantCulture),
+			numbers.Select(n => Narrow(n, type)),
+			missing == long.MinValue ? [] : [Narrow(missing, type)]
+		);
+	}
+
+	private static object? Undefined(Type enumType, long value)
+	{
+		try
+		{
+			return Enum.ToObject(enumType, value);
+		}
+		catch (Exception e) when (e is OverflowException or ArgumentException)
+		{
+			return null;
+		}
+	}
+
+	private static object? Narrow(long value, Type type)
+	{
+		try
+		{
+			return Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
+		}
+		catch (OverflowException)
+		{
+			return null;
+		}
+	}
 
 	private static AnnotationRule Required() => new(v => !string.IsNullOrWhiteSpace((string)v), _ => "value", ["a"], ["", " ", "\t"]);
 

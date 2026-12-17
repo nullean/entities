@@ -143,6 +143,30 @@ Expect(await HttpResults.Answers(() => HttpResults.Apply(30, 40), 200, "\"age\":
 Expect(await HttpResults.Answers(() => HttpResults.Apply(30, 200), 200, "\"constraintId\":\"age\""), "an applied change answers its notices");
 Expect(await HttpResults.Answers(() => HttpResults.Apply(30, -1), 400, "an age is never negative"), "a rejected change answers a validation problem");
 
+// DataAnnotations as generated rules: messages with their placeholders, a resource message, and the attributes the BCL reads by reflection
+var bad = new Signup
+{
+	Name = "",
+	Email = "not-an-email",
+	Site = "javascript:alert(1)",
+	Code = "x",
+	Colour = "purple",
+	Plan = "Gold",
+	EmailAgain = "different",
+	Score = 99,
+};
+var annotated = Signup.Constraints.Validate(bad).ToDictionary(v => v.Member!, v => v.Message);
+Expect(annotated.Count == 8, "every annotation is checked");
+Expect(annotated["Name"] == "Full name is required.", "a resource message is read with the display name");
+Expect(annotated["Score"] == "Score must be between 0 and 10.", "the placeholders are filled");
+Expect(
+	Signup
+		.Constraints
+		.Validate(new Signup { Name = "Ada", Email = "a@b.c", Site = "https://example.com", Code = "abc", Colour = "red", Plan = "Pro", EmailAgain = "a@b.c" })
+		.Count == 0,
+	"a good value passes"
+);
+
 if (failures.Count > 0)
 {
 	Console.Error.WriteLine("AOT smoke failed: " + string.Join("; ", failures));

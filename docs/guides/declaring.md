@@ -28,7 +28,11 @@ The generator adds `BoardConstraints.All`, as it does for fields.
 |---|---|
 | `Must(predicate, message)` | True in every state. |
 | `When(guard).Must(requirement, message)` | True when the guard holds. |
-| `Each(items, predicate, message)`, `Unique(items, key)` | Rules over parts. |
+| `Each(items, predicate, message)` | One violation per item that fails. `message` is a string, or a function of the item, with an optional `at` that gives the item's source location. |
+| `EachCheck(items, (root, item) => violations)` | Every item is checked by code that returns its own violations, of any severity. |
+| `Check(root => violations)` | A rule that yields its own violations. Nothing says what to call it: add `.Configure(rule => rule.Named("…"))`. |
+| `Unique(items, key)` | No two items share a key. Also takes a `comparer`, `at`, and `describe` or `describeGroup` to write the message per key. |
+| `MonotonicPerKey(items, key, value, direction)` | Each item's value only moves one way across a change, items matched by key. |
 | `Monotonic`, `Idempotent`, `Conserves`, `OrderIndependent` | The same arguments as on `Constraints<T>`. |
 | `Transitions(select).Allow(from, to)` | The legal moves. |
 | `Nested`, `Use` | The rules of the values the type holds. See below. |
@@ -45,6 +49,10 @@ A chained rule has no field name, so its id comes from what it declares.
 | `Unique(b => b.Items, i => i.Id)` | `items-unique-id` |
 | `Monotonic(b => b.Version, …)` | `version-never-decreases` |
 | `Idempotent(b => b.ClearDone())` | `clear-done-idempotent` |
+| `Each(b => b.Items, …, item => $"…")` (a message built from the item) | `items-each` |
+| `EachCheck(b => b.Items, …)` | `items-each-check` |
+| `MonotonicPerKey(b => b.Entries, e => e.Key, e => e.Updated, …)` | `entries-updated-never-decreases` |
+| `Check(…)` | none: name it with `Configure` |
 
 The generator also writes them as constants, such as `BoardConstraints.Ids.VersionNeverDecreases`.
 

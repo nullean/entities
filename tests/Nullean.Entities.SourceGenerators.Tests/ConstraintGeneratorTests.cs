@@ -601,7 +601,103 @@ public class AnnotationGeneratorShapeTests
 	}
 
 	[Test]
-	public void A_validation_attribute_that_is_not_supported_is_reported_as_info_not_skipped_silently()
+	public void A_validation_attribute_that_is_not_supported_is_a_warning_not_skipped_silently()
+	{
+		var run = GeneratorTestHost.Run(
+			"""
+			using System.ComponentModel.DataAnnotations;
+			using Nullean.Entities;
+
+			namespace Sample;
+
+			public sealed class NotRudeAttribute : ValidationAttribute;
+
+			[Constraints]
+			public partial record Contact([Required] string Name, [NotRude] string Note);
+			"""
+		);
+
+		// a warning reaches `dotnet build` and CI; an Info diagnostic only reaches an IDE
+		var warning = run.Diagnostics.Should().ContainSingle(d => d.Id == "NECG010").Which;
+		warning.Severity.Should().Be(Microsoft.CodeAnalysis.DiagnosticSeverity.Warning);
+		warning.GetMessage().Should().Contain("Contact.Note").And.Contain("NotRude").And.Contain("ConstraintIgnore");
+		run.SingleGeneratedSource().Should().Contain("name-required");
+	}
+
+	[Test]
+	public void ConstraintIgnore_acknowledges_an_attribute_that_is_not_checked()
+	{
+		var run = GeneratorTestHost.Run(
+			"""
+			using System.ComponentModel.DataAnnotations;
+			using Nullean.Entities;
+
+			namespace Sample;
+
+			public sealed class NotRudeAttribute : ValidationAttribute;
+
+			[Constraints]
+			public partial record Contact([Required] string Name, [property: ConstraintIgnore, NotRude] string Note);
+			"""
+		);
+
+		run.Diagnostics.Should().BeEmpty();
+	}
+
+	[Test]
+	public void Every_built_in_validation_attribute_the_generator_reads_compiles_and_raises_nothing()
+	{
+		var run = GeneratorTestHost.Run(
+			"""
+			using System.ComponentModel.DataAnnotations;
+			using Nullean.Entities;
+
+			namespace Sample;
+
+			public enum Colour { Red, Green }
+
+			[Constraints]
+			public sealed partial class Everything
+			{
+				[EmailAddress] public string? Email { get; init; }
+				[Url] public string? Site { get; init; }
+				[Phone] public string? Tel { get; init; }
+				[Length(2, 5)] public string? Len { get; init; }
+				[Length(1, 3)] public System.Collections.Generic.List<int>? Items { get; init; }
+				[AllowedValues("red", "green")] public string? Shade { get; init; }
+				[AllowedValues(1, 2L, Colour.Red, typeof(string), null, 'c', true, 1.5)] public object? Mixed { get; init; }
+				[DeniedValues("admin")] public string? Handle { get; init; }
+				[Compare(nameof(Email))] public string? EmailAgain { get; init; }
+				[Base64String] public string? Blob { get; init; }
+				[CreditCard] public string? Card { get; init; }
+				[FileExtensions(Extensions = "png,jpg")] public string? Picture { get; init; }
+				[EnumDataType(typeof(Colour))] public string? ColourName { get; init; }
+				[EnumDataType(typeof(Colour))] public int ColourNumber { get; init; }
+				[EnumDataType(typeof(Colour))] public Colour? ColourValue { get; init; }
+			}
+			"""
+		);
+
+		run.Diagnostics.Should().BeEmpty();
+		run.OutputCompilation.GetDiagnostics().Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).Should().BeEmpty();
+		run
+			.SingleGeneratedSource()
+			.Should()
+			.Contain("email-email-address")
+			.And
+			.Contain("site-url")
+			.And
+			.Contain("len-length")
+			.And
+			.Contain("shade-allowed-values")
+			.And
+			.Contain("handle-denied-values")
+			.And
+			.Contain("email-again-compare");
+	}
+
+	[Test]
+	public void A_Compare_that_names_no_property_is_reported_not_skipped()
 	{
 		var run = GeneratorTestHost.Run(
 			"""
@@ -611,13 +707,101 @@ public class AnnotationGeneratorShapeTests
 			namespace Sample;
 
 			[Constraints]
-			public partial record Contact([Required] string Name, [Phone] string Number);
+			public sealed partial class Form
+			{
+				public string? A { get; init; }
+				[Compare("Nope")] public string? B { get; init; }
+			}
 			"""
 		);
 
-		var info = run.Diagnostics.Should().ContainSingle(d => d.Id == "NECG010").Which;
-		info.Severity.Should().Be(Microsoft.CodeAnalysis.DiagnosticSeverity.Info);
-		info.GetMessage().Should().Contain("Contact.Number").And.Contain("Phone");
+		run.Diagnostics.Should().ContainSingle(d => d.Id == "NECG010").Which.GetMessage().Should().Contain("Form.B").And.Contain("Compare");
+	}
+
+	[Test]
+	public void A_message_placeholder_is_filled_from_the_attribute_and_the_display_name()
+	{
+		var run = GeneratorTestHost.Run(
+			"""
+			using System.ComponentModel.DataAnnotations;
+			using Nullean.Entities;
+
+			namespace Sample;
+
+			[Constraints]
+			public sealed partial class Form
+			{
+				[Display(Name = "Score out of ten"), Range(0, 10, ErrorMessage = "{0} must be between {1} and {2}.")] public int Score { get; init; }
+				[Required, Display(Name = "Full name")] public string? Name { get; init; }
+			}
+			"""
+		);
+
+		run.Diagnostics.Should().BeEmpty();
+		run.SingleGeneratedSource().Should().Contain("\"Score out of ten must be between 0 and 10.\"").And.Contain("\"The Full name field is required.\"");
+	}
+
+	[Test]
+	public void A_resource_message_is_read_when_the_message_is_built()
+	{
+		var run = GeneratorTestHost.Run(
+			"""
+			using System.ComponentModel.DataAnnotations;
+			using Nullean.Entities;
+
+			namespace Sample;
+
+			internal static class Texts
+			{
+				public static string Required => "{0} is required.";
+				public static string Title => "Name";
+			}
+
+			[Constraints]
+			public sealed partial class Form
+			{
+				[Required(ErrorMessageResourceType = typeof(Texts), ErrorMessageResourceName = nameof(Texts.Required))]
+				[Display(ResourceType = typeof(Texts), Name = nameof(Texts.Title))]
+				public string? Name { get; init; }
+			}
+			"""
+		);
+
+		run.Diagnostics.Should().BeEmpty();
+		run.OutputCompilation.GetDiagnostics().Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).Should().BeEmpty();
+		run.SingleGeneratedSource().Should().Contain("AnnotationMessage.Format(global::Sample.Texts.Required, global::Sample.Texts.Title)");
+	}
+
+	[Test]
+	[Arguments("ErrorMessageResourceType = typeof(Texts), ErrorMessageResourceName = \"Missing\"", "no static string property 'Missing'")]
+	[Arguments("ErrorMessageResourceType = typeof(Texts)", "both must be set")]
+	[Arguments("ErrorMessageResourceName = \"Required\"", "both must be set")]
+	[Arguments("ErrorMessage = \"mine\", ErrorMessageResourceType = typeof(Texts), ErrorMessageResourceName = \"Required\"", "ErrorMessage is used")]
+	public void A_resource_message_the_generator_cannot_read_is_reported_and_the_default_is_used(string arguments, string reason)
+	{
+		var run = GeneratorTestHost.Run(
+			$$"""
+			using System.ComponentModel.DataAnnotations;
+			using Nullean.Entities;
+
+			namespace Sample;
+
+			internal static class Texts
+			{
+				public static string Required => "{0} is required.";
+			}
+
+			[Constraints]
+			public sealed partial class Form
+			{
+				[Required({{arguments}})] public string? Name { get; init; }
+			}
+			"""
+		);
+
+		var problem = run.Diagnostics.Should().ContainSingle(d => d.Id == "NECG013").Which;
+		problem.Severity.Should().Be(Microsoft.CodeAnalysis.DiagnosticSeverity.Warning);
+		problem.GetMessage().Should().Contain("Form.Name").And.Contain(reason);
 		run.SingleGeneratedSource().Should().Contain("name-required");
 	}
 

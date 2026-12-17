@@ -100,6 +100,16 @@ public static class ConstraintName
 				_ => $"{of}-unique-{FromLambda(key)}",
 			};
 
+	/// <summary>The id of an <c>Each</c> rule whose message is built from the item: <c>pages-each</c>.</summary>
+	public static string? Each(string? items) => FromLambda(items) is { } of ? $"{of}-each" : null;
+
+	/// <summary>The id of an <c>EachCheck</c> rule: <c>pages-each-check</c>.</summary>
+	public static string? EachCheck(string? items) => FromLambda(items) is { } of ? $"{of}-each-check" : null;
+
+	/// <summary>The id of a <c>MonotonicPerKey</c> rule: <c>entries-updated-never-decreases</c>, from the items and the value of each item.</summary>
+	public static string? MonotonicPerKey(string? items, string? value, bool nonDecreasing) =>
+		FromLambda(items) is { } of && FromLambda(value) is { } by ? $"{of}-{by}-never-{(nonDecreasing ? "decreases" : "increases")}" : null;
+
 	/// <summary>The id of a <c>Monotonic</c> rule.</summary>
 	public static string? Monotonic(string? selector, bool nonDecreasing) =>
 		FromLambda(selector) is { } of ? $"{of}-never-{(nonDecreasing ? "decreases" : "increases")}" : null;

@@ -23,5 +23,7 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
     <!-- The id a member gets is computed by one function, shared with the library so they cannot disagree. -->
     <Compile Include="..\Nullean.Entities\ConstraintName.cs" Link="ConstraintName.cs" />
+    <!-- The same goes for the text of a message: what the generator writes and what a resource-backed attribute builds at run time are formatted alike. -->
+    <Compile Include="..\Nullean.Entities\AnnotationMessage.cs" Link="AnnotationMessage.cs" />
   </ItemGroup>
 </Project>

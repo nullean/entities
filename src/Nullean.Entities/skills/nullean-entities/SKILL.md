@@ -75,6 +75,6 @@ Order shipped = OrderConstraints.All.ApplyOrThrow(order, o => o with { Status = 
 - Only `Severity.Error` violations fail `Apply`; warnings and hints come back as `Applied.Notices`.
 - `ApplyOrThrow`, `Ensure` and `Result<T>.Unwrap()` throw `ConstraintViolationException` (`.Violations`); `Apply` and `Validated` return `Fail`.
 - The generated property is `Constraints` on the type itself and `All` on a companion class.
-- The type and its containing types must be `partial`, members `static` and of one `T`, or it is a build error (NECG001-007) and no set is generated at all. NECG010 (Info) means a DataAnnotation such as `[Phone]` was not turned into a rule.
+- The type and its containing types must be `partial`, members `static` and of one `T`, or it is a build error (NECG001-007) and no set is generated at all. NECG010 (a warning) means a validation attribute, such as a custom one, was not turned into a rule: write a `Constraint<T>` or mark the property `[ConstraintIgnore]`.
 
 Docs: https://entities.nullean.net

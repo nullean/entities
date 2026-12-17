@@ -113,7 +113,12 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 		var implicitRequired = ImplicitRequiredOf(ctx);
 		var validatableObject = ValidatableObjectOf(ctx);
 		// ValidatableObject = true is never dropped silently: a type with no rule yet still gets its (empty) set and the interface.
-		if (found.Count == 0 && (validatableObject || Annotations.For(type, "T", [], implicitRequired).Entries.Count > 0))
+		// An annotation that is not read still gets its set (an empty one), so the diagnostic about it is reported: a type whose only attribute is unsupported would otherwise be skipped without a word.
+		if (
+			found.Count == 0 &&
+			(validatableObject ||
+				Annotations.For(type, "T", [], implicitRequired) is { Entries.Count: > 0 } or { Unsupported.Count: > 0 } or { Problems.Count: > 0 })
+		)
 		{
 			found.Add(new MemberInfo(type, type, "", true, type.Locations.FirstOrDefault() ?? Location.None, AnnotationOnly: true));
 		}
@@ -383,8 +388,22 @@ public sealed class ConstraintGenerator : IIncrementalGenerator
 					namedArgument.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
 					[.. orderedMembers.Select(m => m.MemberName)],
 					valid.All(v => v.Member.ImplicitRequired),
-					ownRules
+					ownRules,
+					containingType
 				);
+				foreach (var problem in annotations.Problems)
+				{
+					spc.ReportDiagnostic(
+						Diagnostic.Create(
+							Diagnostics.UnreadableAnnotationMessage,
+							problem.Location,
+							namedArgument.Name,
+							problem.Property,
+							problem.Attribute,
+							problem.Reason
+						)
+					);
+				}
 				foreach (var unsupported in annotations.Unsupported)
 				{
 					spc.ReportDiagnostic(

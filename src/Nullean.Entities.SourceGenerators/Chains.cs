@@ -169,7 +169,24 @@ internal static class Chains
 					Declare(Constant(Arg("message", args.Count == 3 ? 2 : 1)) is { } said ? Names.FromMessage(said) : null);
 					break;
 				case "Each":
-					Declare(Constant(Arg("message", 2)) is { } each ? Names.FromMessage(each) : null);
+					// a message written out names the rule; one built from the item has only the items to go by
+					Declare(Constant(Arg("message", 2)) is { } each ? Names.FromMessage(each) : Names.Each(Text("items", 0)));
+					break;
+				case "EachCheck":
+					Declare(Names.EachCheck(Text("items", 0)));
+					break;
+				case "Check":
+					Declare(null);
+					break;
+				case "MonotonicPerKey":
+					var perKey = Text("direction", 3);
+					Declare(
+						perKey?.EndsWith("NonDecreasing", StringComparison.Ordinal) == true
+							? Names.MonotonicPerKey(Text("items", 0), Text("value", 2), true)
+							: perKey?.EndsWith("NonIncreasing", StringComparison.Ordinal) == true
+								? Names.MonotonicPerKey(Text("items", 0), Text("value", 2), false)
+								: null
+					);
 					break;
 				case "Unique":
 					Declare(Names.Unique(Text("items", 0), Text("key", 1)));
